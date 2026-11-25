@@ -8,6 +8,12 @@ export type Bindings = {
   PUBLIC_ORIGIN?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  GITHUB_APP_ID?: string;
+  GITHUB_APP_PRIVATE_KEY?: string;
+  GITHUB_APP_SLUG?: string;
+  GITHUB_WEBHOOK_SECRET?: string;
+  NOTIFICATION_KEY?: string;
+  NOTIFICATION_WEBHOOK_ORIGIN?: string;
 };
 export type User = {id: string; login: string};
 export type Runner = {id: string; workspace_id: string};

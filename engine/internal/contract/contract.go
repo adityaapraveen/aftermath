@@ -5,10 +5,24 @@ import "time"
 const Version = 1
 
 type Target struct {
-	Kind    string `json:"kind"`
-	Host    string `json:"host,omitempty"`
-	Product string `json:"product,omitempty"`
-	Version string `json:"version,omitempty"`
+	Kind            string   `json:"kind"`
+	Host            string   `json:"host,omitempty"`
+	Product         string   `json:"product,omitempty"`
+	Version         string   `json:"version,omitempty"`
+	Expected        []string `json:"expected,omitempty"`
+	Ecosystem       string   `json:"ecosystem,omitempty"`
+	Package         string   `json:"package,omitempty"`
+	Expression      string   `json:"expression,omitempty"`
+	Timezone        string   `json:"timezone,omitempty"`
+	DurationMinutes *int     `json:"durationMinutes,omitempty"`
+	AllowOverlap    *bool    `json:"allowOverlap,omitempty"`
+	Path            string   `json:"path,omitempty"`
+	ExpectedStatus  int      `json:"expectedStatus,omitempty"`
+	Fields          *[]Field `json:"fields,omitempty"`
+	SunsetDate      string   `json:"sunsetDate,omitempty"`
+	Source          string   `json:"source,omitempty"`
+	Label           string   `json:"label,omitempty"`
+	ExpiresOn       string   `json:"expiresOn,omitempty"`
 }
 
 type Claim struct {
@@ -53,4 +67,57 @@ type Release struct {
 	ActiveSupportEndsAt *time.Time `json:"activeSupportEndsAt"`
 	Source              string     `json:"source"`
 	FetchedAt           time.Time  `json:"fetchedAt"`
+}
+
+type DNS struct {
+	Kind    string      `json:"kind"`
+	Answers []DNSAnswer `json:"answers"`
+}
+
+type DNSAnswer struct {
+	Resolver      string   `json:"resolver"`
+	Type          string   `json:"type"`
+	Status        int      `json:"status"`
+	Authenticated bool     `json:"authenticated"`
+	Count         int      `json:"count"`
+	Digest        string   `json:"digest"`
+	MinTTL        *int     `json:"minTTL"`
+	Records       []string `json:"records"`
+	AliasIssue    string   `json:"aliasIssue,omitempty"`
+}
+
+type Dependency struct {
+	Kind              string   `json:"kind"`
+	Advisories        []string `json:"advisories"`
+	Truncated         bool     `json:"truncated"`
+	Deprecation       string   `json:"deprecation,omitempty"`
+	MetadataAvailable bool     `json:"metadataAvailable"`
+}
+
+type Cron struct {
+	Kind               string      `json:"kind"`
+	Next               []time.Time `json:"next"`
+	HorizonDays        int         `json:"horizonDays"`
+	OverlapAt          *time.Time  `json:"overlapAt,omitempty"`
+	TightestGapMinutes *float64    `json:"tightestGapMinutes"`
+	Gaps               []time.Time `json:"gaps"`
+	Repeats            []time.Time `json:"repeats"`
+}
+
+type Field struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+type API struct {
+	Kind         string     `json:"kind"`
+	Status       int        `json:"status"`
+	ContentType  string     `json:"contentType"`
+	Shape        string     `json:"shape"`
+	Fields       []Field    `json:"fields"`
+	SunsetAt     *time.Time `json:"sunsetAt,omitempty"`
+	DeprecatedAt *time.Time `json:"deprecatedAt,omitempty"`
+}
+type Credential struct {
+	Kind      string    `json:"kind"`
+	ExpiresAt time.Time `json:"expiresAt"`
 }

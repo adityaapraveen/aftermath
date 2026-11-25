@@ -1,3 +1,7 @@
+import {changeWorkflow, visibleFinding} from "./finding-workflow.ts";
+import {trace} from "../../../packages/contracts/dependency-paths.ts";
+import {addEdge, graphView, readGraph, removeEdge} from "./dependency-graph.ts";
+import {discoverRepositories, enrollRepository, githubSettings, linkInstallation, requestReview, unlinkInstallation} from "./github-app.ts";
 import {desc, eq} from "drizzle-orm";
 import {drizzle} from "drizzle-orm/d1";
 import {integer, sqliteTable, text} from "drizzle-orm/sqlite-core";
@@ -6,6 +10,8 @@ import {z} from "zod";
 import {name, proofAge, registerAsset, rotateProof, verifyDomain} from "./assets.ts";
 import {readSession} from "./auth.ts";
 import {type AppContext, type AppEnv, type Fetcher, body, changed, day, fail, parse, randomToken, rate, rejectCrossOrigin, sha256} from "./http.ts";
+import {addSchedule, listSchedules, removeSchedule} from "./schedules.ts";
+import {addNotification, listNotifications, removeNotification} from "./notifications.ts";
 import {cancel, enqueue} from "./jobs.ts";
 
 const workspaces = sqliteTable("workspaces", {
@@ -17,7 +23,7 @@ const members = sqliteTable("workspace_members", {
 });
 const activeJob = "status IN ('QUEUED','RUNNING')";
 const findingSelect = `SELECT f.id, f.detector, f.issue, f.title, f.category, f.severity, f.confidence, f.event_at,
-  f.impact, f.source, f.remediation, f.status, f.first_seen_at, f.last_seen_at, f.asset_id, a.name AS asset_name
+  f.impact, f.source, f.remediation, f.status, f.disposition, f.snoozed_until, f.first_seen_at, f.last_seen_at, f.asset_id, f.score, f.score_version, a.name AS asset_name
   FROM findings f JOIN assets a ON a.workspace_id=f.workspace_id AND a.id=f.asset_id`;
 
 export function workspaceRoutes(fetcher: Fetcher) {
@@ -63,20 +69,48 @@ export function workspaceRoutes(fetcher: Fetcher) {
 
   api.get("/:workspaceId/assets", async c => {
     const {results} = await c.env.DB.prepare(`
-      SELECT id,name,kind,target,product,proof,proof_expires_at,verified_at,created_at
+      SELECT id,name,CASE WHEN kind='domain' THEN 'domain' ELSE coalesce(json_extract(scanner_config,'$.kind'),kind) END AS kind,
+        target,product,proof,proof_expires_at,verified_at,created_at,criticality,mitigated,json_extract(scanner_config,'$.expiresOn') AS expires_on
       FROM assets WHERE workspace_id=? ORDER BY created_at DESC,id LIMIT 50
     `).bind(c.get("workspaceId")).all();
     return c.json({items:results, proofAge});
   });
   api.post("/:workspaceId/assets", registerAsset);
+  api.get("/:workspaceId/dependency-graph",graphView);
+  api.post("/:workspaceId/dependency-graph/edges",c=>{owner(c);return addEdge(c);});
+  api.delete("/:workspaceId/dependency-graph/edges/:assetId/:dependsOnId",c=>{owner(c);return removeEdge(c);});
+  api.patch("/:workspaceId/assets/:assetId", async c=>{
+    const input=await body(c,z.strictObject({criticality:z.enum(["low","standard","critical"]).optional(),mitigated:z.boolean().optional(),expiresOn:z.iso.date().optional()}));
+    if (input.criticality===undefined&&input.mitigated===undefined&&input.expiresOn===undefined)fail(400,"asset_update","Provide an asset update.");
+    const row=await c.env.DB.prepare(`UPDATE assets SET criticality=coalesce(?1,criticality),mitigated=coalesce(?2,mitigated),
+        scanner_config=CASE WHEN ?3 IS NULL THEN scanner_config ELSE json_set(scanner_config,'$.expiresOn',?3) END
+      WHERE workspace_id=?4 AND id=?5 AND (?3 IS NULL OR product='@credential' AND NOT EXISTS
+        (SELECT 1 FROM scan_jobs j WHERE j.workspace_id=?4 AND j.asset_id=?5 AND j.status IN ('QUEUED','RUNNING')))
+      RETURNING id,criticality,mitigated`)
+      .bind(input.criticality??null,input.mitigated===undefined?null:Number(input.mitigated),input.expiresOn??null,c.get("workspaceId"),c.req.param("assetId")).first();
+    if (!row) fail(409,"asset_update","Verify the asset and finish or cancel active scans before changing its expiry.");
+    return c.json(row);
+  });
   api.post("/:workspaceId/assets/:assetId/proof", rotateProof);
   api.post("/:workspaceId/assets/:assetId/verify", c => verifyDomain(c,fetcher));
   api.post("/:workspaceId/scans", enqueue);
+  api.get("/:workspaceId/schedules", listSchedules);
+  api.post("/:workspaceId/schedules", c=>{owner(c);return addSchedule(c);});
+  api.delete("/:workspaceId/schedules/:scheduleId", c=>{owner(c);return removeSchedule(c);});
+  api.get("/:workspaceId/github",githubSettings);
+  api.post("/:workspaceId/github/installations",c=>{owner(c);return linkInstallation(c,fetcher);});
+  api.get("/:workspaceId/github/installations/:installationId/repositories",c=>{owner(c);return discoverRepositories(c,fetcher);});
+  api.delete("/:workspaceId/github/installations/:installationId",c=>{owner(c);return unlinkInstallation(c);});
+  api.post("/:workspaceId/github/repositories",c=>{owner(c);return enrollRepository(c,fetcher);});
+  api.post("/:workspaceId/github/repositories/:repositoryId/scan",c=>{owner(c);return requestReview(c,fetcher);});
+  api.get("/:workspaceId/notifications", listNotifications);
+  api.post("/:workspaceId/notifications/channels", c=>{owner(c);return addNotification(c);});
+  api.delete("/:workspaceId/notifications/channels/:channelId", c=>{owner(c);return removeNotification(c);});
   api.post("/:workspaceId/scans/:jobId/cancel", cancel);
   api.get("/:workspaceId/scans", async c => {
     const cursor = pageCursor(c,"uuid");
     const {results} = await c.env.DB.prepare(`
-      SELECT j.id,j.status,j.asset_id,a.name AS asset_name,j.attempts,j.created_at,j.finished_at,j.error
+      SELECT j.id,j.status,j.asset_id,j.detector,a.name AS asset_name,j.attempts,j.created_at,j.finished_at,j.error
       FROM scan_jobs j JOIN assets a ON a.workspace_id=j.workspace_id AND a.id=j.asset_id
       WHERE j.workspace_id=? AND (j.created_at < ? OR j.created_at=? AND j.id>?)
       ORDER BY j.created_at DESC,j.id LIMIT 51
@@ -86,7 +120,7 @@ export function workspaceRoutes(fetcher: Fetcher) {
   api.get("/:workspaceId/scans/:jobId", async c => {
     const row = await c.env.DB.prepare(`
       SELECT j.id,j.asset_id,j.status,j.created_at,j.finished_at,j.error,j.attempts,
-        r.detector,r.observed_at,r.observation FROM scan_jobs j LEFT JOIN scan_results r ON r.workspace_id=j.workspace_id AND r.job_id=j.id
+        coalesce(r.detector,j.detector) AS detector,r.observed_at,r.observation FROM scan_jobs j LEFT JOIN scan_results r ON r.workspace_id=j.workspace_id AND r.job_id=j.id
       WHERE j.workspace_id=? AND j.id=?
     `).bind(c.get("workspaceId"),c.req.param("jobId")).first<{observation: string | null}>();
     if (!row) fail(404,"scan_missing","Scan was not found.");
@@ -104,20 +138,24 @@ export function workspaceRoutes(fetcher: Fetcher) {
   api.get("/:workspaceId/findings/:findingId", async c => {
     const workspace = c.get("workspaceId");
     const id = c.req.param("findingId");
-    const [finding,history] = await c.env.DB.batch<Record<string, unknown>>([
+    const [finding,history,risk] = await c.env.DB.batch<Record<string, unknown>>([
       c.env.DB.prepare(`
         SELECT f.id,f.detector,f.issue,f.title,f.category,f.severity,f.confidence,f.event_at,f.impact,f.source,
-          f.remediation,f.evidence,f.status,f.first_seen_at,f.last_seen_at,f.asset_id,a.name AS asset_name
+          f.remediation,f.evidence,f.status,f.disposition,f.snoozed_until,(SELECT u.login FROM users u WHERE u.id=f.assignee_user_id) AS assignee,f.first_seen_at,f.last_seen_at,f.asset_id,f.score,f.score_version,f.score_detail,a.name AS asset_name
         FROM findings f JOIN assets a ON a.workspace_id=f.workspace_id AND a.id=f.asset_id
         WHERE f.workspace_id=? AND f.id=?
       `).bind(workspace,id),
       c.env.DB.prepare(`SELECT status,actor,created_at FROM finding_history WHERE workspace_id=? AND finding_id=?
         ORDER BY created_at DESC,id DESC LIMIT 50`).bind(workspace,id),
+      c.env.DB.prepare("SELECT score,score_version,created_at FROM finding_risk_history WHERE workspace_id=? AND finding_id=? ORDER BY created_at DESC LIMIT 30").bind(workspace,id),
     ]);
     const row = finding.results[0];
     if (!row || typeof row.evidence !== "string") fail(404,"finding_missing","Finding was not found.");
-    return c.json({...row, evidence:JSON.parse(row.evidence),history:history.results});
+    const affected=trace(await readGraph(c.env.DB,workspace),String(row.asset_id),"downstream");
+    return c.json({...row, evidence:JSON.parse(row.evidence),score_detail:typeof row.score_detail==="string"?JSON.parse(row.score_detail):null,
+      history:history.results,risk_history:risk.results,affected});
   });
+  api.patch("/:workspaceId/findings/:findingId/workflow",changeWorkflow);
   api.patch("/:workspaceId/findings/:findingId/status", async c => {
     const input = await body(c,z.strictObject({status:z.enum(["open","acknowledged","resolved"])}));
     const result = await c.env.DB.prepare(`UPDATE findings SET status=?,status_actor=?,status_updated_at=?
@@ -133,7 +171,7 @@ export function workspaceRoutes(fetcher: Fetcher) {
     const end = parse(schema,c.req.query("to") ?? start+30*day);
     if (end < start || end-start > 91*day) fail(400,"timeline_range","Choose an ordered range of up to 91 days.");
     const {results} = await c.env.DB.prepare(`
-      ${findingSelect} WHERE f.workspace_id=? AND f.status<>'resolved' AND f.event_at BETWEEN ? AND ?
+      ${findingSelect} WHERE f.workspace_id=? AND f.status<>'resolved' AND ${visibleFinding} AND f.event_at BETWEEN ? AND ?
       ORDER BY f.event_at,f.id LIMIT 100
     `).bind(c.get("workspaceId"),start,end).all();
     return c.json({items:results});
@@ -145,16 +183,16 @@ export function workspaceRoutes(fetcher: Fetcher) {
     const [summary,severity] = await DB.batch<Record<string, unknown>>([
       DB.prepare(`SELECT
         (SELECT count(*) FROM assets WHERE workspace_id=?1) AS assets,
-        (SELECT count(*) FROM findings WHERE workspace_id=?1 AND status<>'resolved') AS active_findings,
-        (SELECT count(*) FROM findings WHERE workspace_id=?1 AND status<>'resolved' AND severity='critical'
+        (SELECT count(*) FROM findings f WHERE workspace_id=?1 AND status<>'resolved' AND ${visibleFinding}) AS active_findings,
+        (SELECT count(*) FROM findings f WHERE workspace_id=?1 AND status<>'resolved' AND ${visibleFinding} AND severity='critical'
           AND event_at BETWEEN ?2 AND ?3) AS critical_upcoming,
         (SELECT count(*) FROM scan_jobs WHERE workspace_id=?1 AND ${activeJob}) AS pending,
         (SELECT count(*) FROM scan_jobs WHERE workspace_id=?1 AND created_at>=?4) AS scans_today,
         (SELECT max(finished_at) FROM scan_jobs WHERE workspace_id=?1 AND status='COMPLETED') AS last_verified,
         (SELECT count(*) FROM assets WHERE workspace_id=?1 AND kind='domain' AND verified_at>?5) AS verified_domains,
-        (SELECT count(*) FROM assets WHERE workspace_id=?1 AND kind='software') AS software_assets
+        (SELECT count(*) FROM assets WHERE workspace_id=?1 AND kind='software' AND scanner_config IS NULL) AS software_assets
       `).bind(id,now,now+30*day,now-now%day,now-proofAge),
-      DB.prepare("SELECT severity, count(*) AS count FROM findings WHERE workspace_id=? AND status<>'resolved' GROUP BY severity").bind(id),
+      DB.prepare(`SELECT severity,count(*) AS count FROM findings f WHERE workspace_id=? AND status<>'resolved' AND ${visibleFinding} GROUP BY severity`).bind(id),
     ]);
     return c.json({...summary.results[0], severity:severity.results, daily_limit:20, pending_limit:30});
   });

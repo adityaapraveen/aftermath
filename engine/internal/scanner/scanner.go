@@ -29,6 +29,23 @@ func (e Engine) Scan(ctx context.Context, target contract.Target) contract.Repor
 	case "software":
 		report.Detector = "lifecycle"
 		report.Observation, err = e.Lifecycle.Scan(ctx, target.Product, target.Version)
+	case "dns":
+		report.Detector = "dns"
+		report.Observation, err = scanDNS(ctx, target.Host)
+	case "dependency":
+		report.Detector = "dependencies"
+		report.Observation, err = scanDependency(ctx, target)
+	case "cron":
+		report.Detector = "cron"
+		report.Observation, err = scanCron(ctx, target, started.UTC())
+	case "api":
+		report.Detector = "api"
+		report.Observation, err = scanAPI(ctx, target)
+	case "credential":
+		report.Detector = "credential"
+		var expiry time.Time
+		expiry, err = time.Parse(time.DateOnly, target.ExpiresOn)
+		report.Observation = contract.Credential{Kind: "credential", ExpiresAt: expiry}
 	default:
 		report.Outcome, report.Error = "failed", "unsupported asset kind"
 	}

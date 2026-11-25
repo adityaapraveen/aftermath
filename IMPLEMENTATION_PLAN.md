@@ -1,27 +1,24 @@
 # Engineering checklist
 
-## Phase 0
+## Implemented
 
-- [x] Inspect workspace and review current provider documentation and operating limits.
-- [x] Review existing products and define the intended differentiation.
-- [x] Record architecture, threats, schema, contracts and engineering decisions before runtime code.
-- [x] Record dependencies. Public DNS, trust roots, a reachable lifecycle source and OAuth credentials are required on their respective paths.
+- **Phase 0.** Architecture, threat model, operating budget, schema and versioned contracts.
+- **Phase 1.** OAuth, workspace isolation, asset registration and DNS proof, runner leases, TLS and lifecycle scanners, dashboard and deployment guide.
+- **Phase 2.** Two-resolver DNS records and changes, exact-version npm and Go advisory checks, cron discovery and simulation, deterministic scores, and filterable timeline and calendar.
+- **Phase 3.** Personal GitHub App installation and repository selection, push and pull request lifecycle review, scheduled scan policies, and Telegram, Discord, and signed webhook channels with retries and digests.
+- **Phase 4.** Workspace dependency graph, transitive impact and explanations, API contract observations and sunset dates, credential expiry metadata, risk history, and finding disposition and assignment.
+- **Phase 5.** Interactive synthetic demo, accessibility and browser checks, scanner benchmarks, and six GoReleaser archives with a signed-draft release workflow.
 
-## Phase 1
+## Verification and release gates
 
-- [x] D1 migration, GitHub OAuth sessions and workspace membership.
-- [x] Register software and verify domain ownership.
-- [x] Enqueue, claim, retry, cancel and commit an authorized scan.
-- [x] Run the TLS and lifecycle detectors from the CLI and runner.
-- [x] Display evidence, upcoming deadlines and scan status.
-- [x] Exercise fixtures across CLI, API, D1 and browser.
-- [x] Document local and hosted setup.
+- [ ] Run real GitHub OAuth, a personal GitHub App installation and an outbound channel with production configuration.
+- [ ] Deploy the Worker and D1 and verify the complete Vercel flow at the public origin.
+- [ ] Create and verify the first signed draft release. The Sigstore transparency log can expose the repository and workflow identity.
+- [ ] Rehearse production backup and recovery and measure Worker CPU, database rows and end-to-end latency against the free-plan budget.
 
-Verified the GitHub OAuth and DNS proof flows with provider fixtures. Verified a public TLS handshake and a live endoflife.date result through the native runner, local Worker, D1 and browser. A real OAuth app callback and hosted Cloudflare deployment require operator setup. Phase 1 uses fixed severity bands and exposes individual scanner observations.
+## Remaining specification coverage
 
-## Subsequent phases
-
-- [ ] Phase 2. Add DNS, dependency and cron scanners, numeric risk scoring and expanded timeline filters.
-- [ ] Phase 3. Add GitHub App installations, repository scanning, checks, scheduled scans and notifications.
-- [ ] Phase 4. Add dependency edges and traversal, API contract drift, credential metadata and risk history.
-- [ ] Phase 5. Run security, performance, accessibility and recovery reviews. Publish signed binaries and a synthetic public demo.
+- Extend dependency evidence beyond OSV and npm deprecation, including deps.dev, upstream maintenance data and upgrade recommendations. Add additional lockfile ecosystems when there are representative fixtures.
+- Extend GitHub App discovery beyond runtime lifecycle files and personal-account installations. Support dependency and cron reviews and organization installations with a verified admin authorization flow.
+- Extend cron policy checks to cross-job resource groups and declared completion deadlines, and add credential import and a curated API lifecycle registry.
+- Add source-mapped SARIF, OpenTelemetry export, self-service retention settings and stronger abuse controls if required for public registration.

@@ -1,5 +1,6 @@
 import {z} from "zod";
-import {hostname, products, release, type Target} from "../../../packages/contracts/index.ts";
+import {apiContract, credential, dependency, hostname, products, release, schedule, target, type Target} from "../../../packages/contracts/index.ts";
+import {dnsTypes, type Detector} from "../../../packages/contracts/detectors.ts";
 import {type AppContext, type Fetcher, body, changed, day, fail, parse, randomToken, rate} from "./http.ts";
 
 export const proofAge = 30 * day;
@@ -7,18 +8,44 @@ const draftAge = day;
 const localSuffix = /\.(?:localhost|local|internal|invalid|onion|test|home\.arpa)$/;
 export const name = z.string().trim().min(1).max(80);
 const assetInput = z.discriminatedUnion("kind", [
-  z.strictObject({kind: z.literal("domain"), name, host: z.string().max(254)}),
+  z.strictObject({kind: z.literal("domain"), name, host: z.string().max(254), expected:z.array(z.enum(dnsTypes)).max(8).optional()}),
   z.strictObject({kind: z.literal("software"), name, product: z.enum(products), version: release}),
+  dependency.extend({name}),
+  schedule.extend({name}),
+  apiContract.extend({name}),
+  credential.extend({name}),
 ]);
 
-type AssetRow = {id: string; kind: Target["kind"]; target: string; product: string; proof: string | null; proof_expires_at: number | null; verified_at: number | null};
+type AssetRow = {id: string; kind: "domain" | "software"; target: string; product: string; proof: string | null; proof_expires_at: number | null; verified_at: number | null};
 const dnsResponse = z.object({
   Status: z.number(),
   Answer: z.array(z.object({name: z.string(), type: z.number(), data: z.string()})).optional(),
 });
 
-export function asTarget(row: {kind: string; target: string; product: string}): Target {
-  if (row.kind === "domain") return {kind: "domain", host: row.target};
+export const eligibleAsset = `CASE WHEN a.kind='domain' THEN a.verified_at
+  WHEN a.product='@api' THEN (SELECT v.verified_at FROM assets v WHERE v.workspace_id=a.workspace_id AND v.id=a.authorization_asset_id AND v.kind='domain')
+  ELSE 253402300799999 END>?`;
+
+export type StoredAsset = {kind: string; target: string; product: string; scanner_config?: string | null};
+
+export function defaultDetector(asset: StoredAsset): Detector {
+  if (asset.kind === "domain") return "tls";
+  switch (asset.product) {
+    case "@cron": return "cron";
+    case "@api": return "api";
+    case "@credential": return "credential";
+    case "@npm":
+    case "@Go": return "dependencies";
+    default: return "lifecycle";
+  }
+}
+
+export function asTarget(row: StoredAsset, selected: Detector): Target {
+  if (row.kind === "domain") {
+    if (selected === "tls") return {kind: "domain", host: row.target};
+    if (!row.scanner_config) return {kind: "dns", host: row.target};
+  }
+  if (row.scanner_config) return parse(target, JSON.parse(row.scanner_config));
   return {kind: "software", product: parse(z.enum(products), row.product), version: row.target};
 }
 
@@ -27,20 +54,65 @@ export async function registerAsset(c: AppContext) {
   const workspace = c.get("workspaceId");
   const now = Date.now();
   const id = crypto.randomUUID();
-  const value = input.kind === "domain" ? parse(hostname, input.host.trim().toLowerCase().replace(/\.$/, "")) : input.version;
-  if (input.kind === "domain" && (localSuffix.test(value) || value.length > 242)) {
-    fail(400, "domain_target", "Use a public hostname with room for the DNS challenge label.");
+  const {name: label, ...profile} = input;
+  let value: string;
+  let product: string;
+  let configuration: string | null = null;
+  let authorization: string | null = null;
+  const storageKind = profile.kind === "domain" ? "domain" : "software";
+  switch (profile.kind) {
+    case "domain":
+      value = parse(hostname, profile.host.trim().toLowerCase().replace(/\.$/, ""));
+      if (localSuffix.test(value) || value.length > 242) fail(400, "domain_target", "Use a public hostname with room for the DNS challenge label.");
+      product = "";
+      if (profile.expected?.length) configuration = JSON.stringify({kind:"dns",host:value,expected:[...new Set(profile.expected)]});
+      break;
+    case "software":
+      value = profile.version;
+      product = profile.product;
+      break;
+    case "dependency":
+      value = profile.package + "@" + profile.version;
+      product = "@" + profile.ecosystem;
+      configuration = JSON.stringify(profile);
+      break;
+    case "api": {
+      if (profile.sunsetDate&&!profile.source) fail(400,"api_source","Include documentation for a manual sunset date.");
+      if (new Set(profile.fields.map(field=>field.name)).size!==profile.fields.length) fail(400,"api_fields","List each expected JSON key only once.");
+      const domain=await c.env.DB.prepare("SELECT id FROM assets WHERE workspace_id=? AND kind='domain' AND target=? AND verified_at>?")
+        .bind(workspace,profile.host,now-proofAge).first<string>("id");
+      if(!domain) fail(409,"api_authorization","Verify the API hostname as a domain in this workspace first.");
+      value=profile.host+profile.path;
+      product="@api";
+      authorization=domain;
+      configuration=JSON.stringify(profile);
+      break;
+    }
+    case "credential":
+      value=profile.label;
+      product="@credential";
+      configuration=JSON.stringify(profile);
+      break;
+    case "cron":
+      if (profile.timezone === "Local" || profile.expression.split(/\s+/).length !== 5) {
+        fail(400,"schedule_input","Use five cron fields and an explicit IANA timezone.");
+      }
+      try { new Intl.DateTimeFormat("en", {timeZone: profile.timezone}); }
+      catch { fail(400,"timezone","Choose a recognized IANA timezone."); }
+      value = profile.timezone + " " + profile.expression;
+      product = "@cron";
+      configuration = JSON.stringify(profile);
+      break;
   }
-  const proof = input.kind === "domain" ? "aftermath=" + randomToken() : null;
-  const product = input.kind === "software" ? input.product : "";
+  const proof = storageKind === "domain" ? "aftermath=" + randomToken() : null;
   const inserted = await c.env.DB.prepare(`
-    INSERT INTO assets (id,workspace_id,name,kind,target,product,proof,proof_expires_at,verified_at,created_at)
-    SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM assets WHERE workspace_id=?) < 50
+    INSERT INTO assets (id,workspace_id,name,kind,target,product,proof,proof_expires_at,verified_at,created_at,scanner_config,authorization_asset_id)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM assets WHERE workspace_id=?) < 50
     ON CONFLICT(workspace_id,kind,product,target) DO NOTHING
-  `).bind(id,workspace,input.name,input.kind,value,product,proof,proof ? now + draftAge : null,proof ? null : now,now,workspace).run();
+  `).bind(id,workspace,label,storageKind,value,product,proof,proof ? now + draftAge : null,proof ? null : now,now,configuration,authorization,workspace).run();
   if (!changed(inserted)) {
     const existing = await c.env.DB.prepare("SELECT id FROM assets WHERE workspace_id=? AND kind=? AND product=? AND target=?")
-      .bind(workspace,input.kind,product,value).first();
+      .bind(workspace,storageKind,product,value).first();
     if (existing) fail(409, "asset_exists", "This target already exists in the workspace.");
     fail(429, "asset_budget", "The workspace asset limit has been reached.");
   }

@@ -43,6 +43,7 @@ func main() {
 
 func command() *cobra.Command {
 	root := &cobra.Command{Use: "aftermath", Short: "Know what breaks next.", SilenceUsage: true, SilenceErrors: true}
+	root.SetOut(os.Stdout)
 	root.AddCommand(&cobra.Command{Use: "version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { cmd.Println(version) }})
 	root.AddCommand(&cobra.Command{Use: "init", Short: "Create a local scan configuration", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		f, err := os.OpenFile(".aftermath.json", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -57,7 +58,7 @@ func command() *cobra.Command {
 		cmd.Println("Created .aftermath.json")
 		return nil
 	}})
-	root.AddCommand(scanCommand(), runnerCommand())
+	root.AddCommand(scanCommand(), runnerCommand(), loginCommand(), runnerStartCommand(true), reportCommand())
 	return root
 }
 
@@ -66,24 +67,48 @@ type localConfig struct {
 }
 
 func scanCommand() *cobra.Command {
-	var format, failOn, path, configFile, domain, product, release string
+	var format, failOn, path, configFile, domain, product, release, ecosystem, dependency, expression, timezone string
+	var expected, fields []string
+	var route string
+	var status int
+	var duration int
+	var overlap bool
 	var timeout time.Duration
 	var concurrency int
 	var offline bool
-	scan := &cobra.Command{Use: "scan", Short: "Inspect TLS certificates and software lifecycles", Args: cobra.NoArgs}
+	scan := &cobra.Command{Use: "scan", Short: "Inspect registered infrastructure and maintenance policies", Args: cobra.NoArgs}
 	scan.PersistentFlags().StringVar(&format, "format", "text", "text or json")
 	scan.PersistentFlags().StringVar(&failOn, "fail-on", "", "low, medium, high or critical")
 	scan.PersistentFlags().DurationVar(&timeout, "timeout", 20*time.Second, "timeout per scan")
 	scan.PersistentFlags().IntVar(&concurrency, "concurrency", 4, "number of concurrent scan operations")
 	scan.PersistentFlags().BoolVar(&offline, "offline", false, "output discovered targets without network calls")
 	scan.Flags().StringVar(&configFile, "config", "", "JSON configuration file")
-	scan.Flags().StringVar(&path, "path", "", "directory to inspect for pinned runtimes")
+	scan.Flags().StringVar(&path, "path", "", "directory to inspect for pinned runtimes, dependencies and cron schedules")
 	lifecycle := &cobra.Command{Use: "lifecycle", Short: "Inspect a runtime or discover pinned runtimes", Args: cobra.NoArgs}
 	lifecycle.Flags().StringVar(&path, "path", "", "directory to inspect")
 	lifecycle.Flags().StringVar(&product, "product", "", "software product slug")
 	lifecycle.Flags().StringVar(&release, "version", "", "numeric release version")
 	tlsCmd := &cobra.Command{Use: "tls", Short: "Inspect a public TLS endpoint on port 443", Args: cobra.NoArgs}
 	tlsCmd.Flags().StringVar(&domain, "domain", "", "fully qualified hostname")
+	dns := &cobra.Command{Use: "dns", Short: "Compare public DNS answers", Args: cobra.NoArgs}
+	dns.Flags().StringVar(&domain, "domain", "", "fully qualified hostname")
+	dns.Flags().StringSliceVar(&expected, "expected", nil, "expected DNS record types")
+	dependencies := &cobra.Command{Use: "dependencies", Short: "Check pinned dependencies for published advisories", Args: cobra.NoArgs}
+	dependencies.Flags().StringVar(&path, "path", "", "directory containing dependency manifests")
+	dependencies.Flags().StringVar(&ecosystem, "ecosystem", "npm", "npm or Go")
+	dependencies.Flags().StringVar(&dependency, "package", "", "dependency package or Go module")
+	dependencies.Flags().StringVar(&release, "version", "", "exact release version")
+	cronCmd := &cobra.Command{Use: "cron", Short: "Simulate timezone-aware cron executions", Args: cobra.NoArgs}
+	cronCmd.Flags().StringVar(&expression, "expression", "", "standard five-field cron expression")
+	cronCmd.Flags().StringVar(&timezone, "timezone", "UTC", "IANA timezone")
+	cronCmd.Flags().IntVar(&duration, "duration", 0, "configured run time in minutes")
+	cronCmd.Flags().BoolVar(&overlap, "allow-overlap", false, "scheduler permits concurrent execution")
+	cronCmd.Flags().StringVar(&path, "path", "", "inspect a crontab or GitHub Actions/Kubernetes YAML file or directory")
+	apiCmd := &cobra.Command{Use: "api", Short: "Read a contract over pinned public HTTPS", Args: cobra.NoArgs}
+	apiCmd.Flags().StringVar(&domain, "domain", "", "existing public API hostname")
+	apiCmd.Flags().StringVar(&route, "path", "/health", "read-only API path")
+	apiCmd.Flags().IntVar(&status, "status", 200, "expected HTTP status")
+	apiCmd.Flags().StringSliceVar(&fields, "field", nil, "expected JSON fields as name:type")
 	run := func(cmd *cobra.Command, _ []string) error {
 		if (format != "text" && format != "json") || concurrency < 1 || concurrency > 16 || timeout <= 0 || timeout > time.Minute {
 			return errors.New("invalid format, timeout, or concurrency")
@@ -96,12 +121,40 @@ func scanCommand() *cobra.Command {
 		}
 		var targets []contract.Target
 		switch cmd.Name() {
-		case "tls":
+		case "tls", "dns":
 			host, err := security.Host(domain)
 			if err != nil {
 				return err
 			}
-			targets = append(targets, contract.Target{Kind: "domain", Host: host})
+			if cmd.Name() == "dns" {
+				targets = append(targets, contract.Target{Kind: "dns", Host: host, Expected: expected})
+			} else {
+				targets = append(targets, contract.Target{Kind: "domain", Host: host})
+			}
+		case "dependencies":
+			if path != "" && (dependency != "" || release != "") {
+				return errors.New("use --path or supply a package and exact version")
+			}
+			if path == "" {
+				targets = append(targets, contract.Target{Kind: "dependency", Ecosystem: ecosystem, Package: dependency, Version: release})
+			}
+		case "api":
+			parsed := []contract.Field{}
+			for _, field := range fields {
+				name, kind, ok := strings.Cut(field, ":")
+				if !ok {
+					return errors.New("expected a JSON field as name:type")
+				}
+				parsed = append(parsed, contract.Field{Name: name, Type: kind})
+			}
+			targets = append(targets, contract.Target{Kind: "api", Host: domain, Path: route, ExpectedStatus: status, Fields: &parsed})
+		case "cron":
+			if path != "" && expression != "" {
+				return errors.New("use --path or --expression")
+			}
+			if path == "" {
+				targets = append(targets, contract.Target{Kind: "cron", Expression: expression, Timezone: timezone, DurationMinutes: &duration, AllowOverlap: &overlap})
+			}
 		case "lifecycle":
 			if product != "" || release != "" {
 				if path != "" || product == "" || release == "" {
@@ -122,18 +175,35 @@ func scanCommand() *cobra.Command {
 			}
 		}
 		if path != "" {
-			discovered, err := scanner.Discover(path)
+			var discovered []contract.Target
+			var err error
+			switch cmd.Name() {
+			case "dependencies":
+				discovered, err = scanner.DiscoverDependencies(path)
+			case "cron":
+				discovered, err = scanner.DiscoverCron(path)
+			case "scan":
+				for _, discover := range []func(string) ([]contract.Target, error){scanner.Discover, scanner.DiscoverDependencies, scanner.DiscoverCron} {
+					items, discoveryErr := discover(path)
+					if discoveryErr != nil {
+						return discoveryErr
+					}
+					discovered = append(discovered, items...)
+				}
+			default:
+				discovered, err = scanner.Discover(path)
+			}
 			if err != nil {
 				return err
 			}
 			targets = append(targets, discovered...)
 		}
-		if len(targets) > 100 {
-			return errors.New("scan configuration exceeded 100 targets")
+		if len(targets) > 500 {
+			return errors.New("scan configuration exceeded 500 targets")
 		}
 		for i := range targets {
 			switch targets[i].Kind {
-			case "domain":
+			case "domain", "dns":
 				host, err := security.Host(targets[i].Host)
 				if err != nil || targets[i].Product != "" || targets[i].Version != "" {
 					return errors.New("invalid domain target")
@@ -143,6 +213,7 @@ func scanCommand() *cobra.Command {
 				if targets[i].Host != "" || targets[i].Product == "" || targets[i].Version == "" {
 					return errors.New("invalid software target")
 				}
+			case "cron", "dependency", "credential", "api":
 			default:
 				return errors.New("unknown scan target kind")
 			}
@@ -158,7 +229,7 @@ func scanCommand() *cobra.Command {
 				cmd.Println(targetLabel(target))
 			}
 			if len(targets) == 0 {
-				cmd.Println("No pinned runtimes discovered.")
+				cmd.Println("No scan targets discovered.")
 			}
 			return nil
 		}
@@ -190,8 +261,11 @@ func scanCommand() *cobra.Command {
 		}
 		return nil
 	}
-	scan.RunE, lifecycle.RunE, tlsCmd.RunE = run, run, run
-	scan.AddCommand(tlsCmd, lifecycle)
+	for _, cmd := range []*cobra.Command{tlsCmd, lifecycle, dns, dependencies, cronCmd, apiCmd} {
+		cmd.RunE = run
+		scan.AddCommand(cmd)
+	}
+	scan.RunE = run
 	return scan
 }
 
@@ -245,8 +319,13 @@ func scanTargets(ctx context.Context, targets []contract.Target, concurrency int
 
 func runnerCommand() *cobra.Command {
 	root := &cobra.Command{Use: "runner", Short: "Run the scoped scan worker"}
+	root.AddCommand(runnerStartCommand(false))
+	return root
+}
+
+func runnerStartCommand(once bool) *cobra.Command {
 	var api string
-	options := runner.Options{}
+	options := runner.Options{Once: once}
 	start := &cobra.Command{Use: "start", Short: "Claim jobs and upload observations", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := runner.New(api, os.Getenv("AFTERMATH_RUNNER_TOKEN"))
 		if err != nil {
@@ -255,20 +334,34 @@ func runnerCommand() *cobra.Command {
 		return client.Run(cmd.Context(), scanner.New().Scan, options, slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), nil)))
 	}}
 	start.Flags().StringVar(&api, "api", os.Getenv("AFTERMATH_API_URL"), "Aftermath API origin")
-	start.Flags().BoolVar(&options.Once, "once", false, "drain currently available jobs and exit")
+	if once {
+		start.Use = "sync"
+		start.Short = "Run queued workspace scans and upload observations, then exit"
+	} else {
+		start.Flags().BoolVar(&options.Once, "once", false, "drain currently available jobs and exit")
+	}
 	start.Flags().IntVar(&options.MaxJobs, "max-jobs", 0, "exit after this many jobs (0 is unlimited)")
 	start.Flags().IntVar(&options.Concurrency, "concurrency", 1, "concurrent leases (1 or 2)")
 	start.Flags().DurationVar(&options.PollInterval, "poll", 30*time.Second, "idle poll interval")
 	start.Flags().DurationVar(&options.Timeout, "timeout", 30*time.Second, "per-job scan timeout (up to 60s)")
-	root.AddCommand(start)
-	return root
+	return start
 }
 
 func targetLabel(target contract.Target) string {
-	if target.Kind == "domain" {
+	switch target.Kind {
+	case "domain", "dns":
 		return target.Host
+	case "dependency":
+		return target.Package + " " + target.Version
+	case "api":
+		return target.Host + target.Path
+	case "credential":
+		return target.Label
+	case "cron":
+		return target.Expression + " (" + target.Timezone + ")"
+	default:
+		return target.Product + " " + target.Version
 	}
-	return target.Product + " " + target.Version
 }
 
 func printReport(cmd *cobra.Command, report contract.Report) {
@@ -289,6 +382,36 @@ func printReport(cmd *cobra.Command, report contract.Report) {
 		if reportSeverity(report) > 0 && value.Validation == "valid" {
 			cmd.Println("  Check renewal and confirm the replacement certificate before this deadline.")
 		}
+	case contract.DNS:
+		for _, answer := range value.Answers {
+			cmd.Printf("  %s %-5s status=%d records=%d\n", answer.Resolver, answer.Type, answer.Status, answer.Count)
+		}
+	case contract.Dependency:
+		cmd.Printf("  Published advisory matches: %d\n", len(value.Advisories))
+		for _, id := range value.Advisories {
+			cmd.Printf("  https://osv.dev/vulnerability/%s\n", id)
+		}
+		if value.Deprecation != "" {
+			cmd.Println("  This npm release is deprecated.")
+		}
+	case contract.Cron:
+		cmd.Printf("  %d preview executions, %d skipped times, %d repeated times\n", len(value.Next), len(value.Gaps), len(value.Repeats))
+		for _, at := range value.Next {
+			cmd.Printf("  %s\n", at.Format(time.RFC3339))
+		}
+		if value.OverlapAt != nil {
+			cmd.Printf("  First predicted overlap: %s\n", value.OverlapAt.Format(time.RFC3339))
+		}
+	case contract.API:
+		cmd.Printf("  Status: %d | content type: %s | JSON: %s\n", value.Status, value.ContentType, value.Shape)
+		for _, field := range value.Fields {
+			cmd.Printf("  %s: %s\n", field.Name, field.Type)
+		}
+		if value.SunsetAt != nil {
+			cmd.Printf("  Sunset: %s\n", value.SunsetAt.Format(time.RFC3339))
+		}
+	case contract.Credential:
+		cmd.Printf("  Rotation deadline: %s\n", value.ExpiresAt.Format(time.DateOnly))
 	case contract.Release:
 		cmd.Printf("  Release cycle: %s | source: %s\n", value.Cycle, value.Source)
 		if value.SupportEndsAt != nil {
@@ -332,6 +455,64 @@ func reportSeverity(report contract.Report) int {
 			return 2
 		case remaining <= 30*day:
 			return 1
+		}
+	case contract.Dependency:
+		if len(value.Advisories) > 0 {
+			return 3
+		}
+		if value.Deprecation != "" {
+			return 2
+		}
+	case contract.Cron:
+		if len(value.Gaps)+len(value.Repeats) > 0 || value.OverlapAt != nil {
+			return 2
+		}
+	case contract.DNS:
+		missing, total := 0, 0
+		for _, answer := range value.Answers {
+			if answer.AliasIssue != "" {
+				return 3
+			}
+			if answer.Type != "A" || answer.Status < 0 {
+				continue
+			}
+			total++
+			if answer.Status != 0 {
+				missing++
+			}
+		}
+		if missing == 2 {
+			return 3
+		}
+		if total == 2 && missing == 1 {
+			return 2
+		}
+	case contract.API:
+		if value.Status != report.Target.ExpectedStatus || (value.ContentType != "application/json" && !strings.HasSuffix(value.ContentType, "+json")) {
+			return 3
+		}
+		if report.Target.Fields != nil {
+			if len(value.Fields) != len(*report.Target.Fields) {
+				return 3
+			}
+			for i, field := range *report.Target.Fields {
+				if value.Fields[i] != field {
+					return 3
+				}
+			}
+		}
+		if value.SunsetAt != nil && value.SunsetAt.Sub(report.ObservedAt) <= 90*day {
+			return 2
+		}
+	case contract.Credential:
+		remaining := value.ExpiresAt.Sub(report.ObservedAt)
+		switch {
+		case remaining <= day:
+			return 4
+		case remaining <= 7*day:
+			return 3
+		case remaining <= 30*day:
+			return 2
 		}
 	case contract.Release:
 		grade := 0

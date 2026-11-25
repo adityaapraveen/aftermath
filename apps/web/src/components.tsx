@@ -4,6 +4,7 @@ import {useReducedMotion} from "./reduced-motion.ts";
 import {useId, useState, type FormEvent, type ReactNode} from "react";
 import {Activity, ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, CircleAlert, Fingerprint, Layers3, Moon, Radar, Sun, Terminal} from "lucide-react";
 import {Link} from "react-router";
+import {detectorNames, type Detector} from "../../../packages/contracts/detectors.ts";
 import {ContinuousTabs} from "./watermelon/continuous-tabs.tsx";
 import {type Finding, type Severity, day, deadline} from "./api.ts";
 
@@ -56,8 +57,8 @@ export function FindingList({items,link}: {items: Finding[]; link: (finding: Fin
     {items.map(finding => <li key={finding.id}>
       <Link to={link(finding)}>
         <span className={"indicator " + finding.severity}><i/></span>
-        <span className="list-copy"><strong>{finding.title}</strong><small>{finding.asset_name} <span className="list-division">{finding.detector === "tls" ? "TLS" : "Lifecycle"}</span></small></span>
-        <span className="list-date">{deadline(finding,true)}</span><Status value={finding.severity}/>
+        <span className="list-copy"><strong>{finding.title}</strong><small>{finding.asset_name} <span className="list-division">{detectorNames[finding.detector as Detector] ?? finding.detector}</span></small></span>
+        <span className="list-date">{deadline(finding,true)}</span>{finding.score!=null&&<span className="finding-score" aria-label={"Risk score "+finding.score}>{finding.score}</span>}<Status value={finding.severity}/>
         <ArrowUpRight size={15} className="row-arrow"/>
       </Link>
     </li>)}
@@ -139,12 +140,13 @@ export function Landing({theme, toggleTheme}: {theme:string;toggleTheme:()=>void
           <Horizon items={visible} days={days} start={demoNow} onSelect={setActive}/>
           <ul className="demo-list">
             {visible.map(finding=><li key={finding.id}><button type="button" aria-pressed={active.id===finding.id} className={active.id===finding.id?"selected":""} onClick={()=>setActive(finding)}>
-              <span className={"indicator "+finding.severity}><i/></span><span className="list-copy"><strong>{finding.title}</strong><small>{finding.asset_name}</small></span><span className="list-date">{deadline(finding,true)}</span><Status value={finding.severity}/>
+              <span className={"indicator "+finding.severity}><i/></span><span className="list-copy"><strong>{finding.title}</strong><small>{finding.asset_name}</small></span><span className="list-date">{deadline(finding,true)}</span>{finding.score!=null&&<span className="finding-score" aria-label={"Risk score "+finding.score}>{finding.score}</span>}<Status value={finding.severity}/>
             </button></li>)}
           </ul>
           <div className="demo-evidence"><Fingerprint size={15}/><m.div key={active.id}
             initial={reduceMotion?false:{opacity:0,y:3}} animate={{opacity:1,y:0}} transition={{duration:reduceMotion?0:.17}}>
             <strong>Potential impact</strong><p>{active.impact}</p></m.div></div>
+          <Link className="text-link demo-workspace-link" to="/demo">Open the sample dashboard <ArrowUpRight size={15}/></Link>
         </div>
       </section>
     </section>

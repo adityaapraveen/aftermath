@@ -23,13 +23,13 @@ func Discover(path string) (_ []contract.Target, err error) {
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	var output []contract.Target
-	seen := map[contract.Target]bool{}
+	seen := map[[2]string]bool{}
 	add := func(product, version string) {
 		version = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(version), "="), "v")
 		target := contract.Target{Kind: "software", Product: product, Version: version}
-		if numericVersion.MatchString(version) && !seen[target] {
+		if numericVersion.MatchString(version) && !seen[[2]string{product, version}] {
 			output = append(output, target)
-			seen[target] = true
+			seen[[2]string{product, version}] = true
 		}
 	}
 	for _, file := range []string{".nvmrc", "go.mod", "package.json", "pyproject.toml", "Dockerfile"} {

@@ -61,7 +61,15 @@ test("landing demo, keyboard filter and sign-in are visible at 320 px",async({pa
   await expect(page.locator(".segment-pill")).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   if (process.env.AFTERMATH_SCREENSHOTS) await page.screenshot({path:process.env.AFTERMATH_SCREENSHOTS+"/landing-mobile.png",fullPage:true});
-  await page.getByRole("link",{name:"Open dashboard"}).first().click();
+  await page.getByRole("link",{name:"Open the sample dashboard"}).click();
+  await expect(page.getByText("Synthetic workspace")).toBeVisible();
+  await expect(page.getByText("Scheduled local time occurs twice")).toHaveCount(0);
+  await page.getByRole("button",{name:"90d",exact:true}).click();
+  await page.locator(".demo-workspace-findings").getByRole("button",{name:/Scheduled local time occurs twice/}).click();
+  await expect(page.getByRole("heading",{name:"Scheduled local time occurs twice"})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  if (process.env.AFTERMATH_SCREENSHOTS) await page.screenshot({path:process.env.AFTERMATH_SCREENSHOTS+"/demo-mobile.png",fullPage:true});
+  await page.getByRole("link",{name:"Use my workspace"}).click();
   await expect(page.getByRole("link",{name:"Continue with GitHub"})).toBeVisible();
 });
 
@@ -109,7 +117,14 @@ test("authenticated dashboard registers and queues a scan, then shows evidence f
   const expectedDate=new Intl.DateTimeFormat("en-US",{dateStyle:"medium",timeZone:"UTC"}).format(policyDate);
   await expect(page.locator(".detail-grid dd").first()).toHaveText(expectedDate);
   await page.getByRole("button",{name:"Acknowledge"}).click();
-  await expect(page.locator(".audit-list")).toContainText("acknowledged");
+  await expect(page.locator(".audit-list li").filter({hasText:"acknowledged"})).toBeVisible();
+  await page.getByText("Disposition and assignment",{exact:true}).click();
+  await page.getByRole("button",{name:"Assign to me"}).click();
+  await expect(page.getByText(/Assigned to/)).toBeVisible();
+  await page.getByRole("button",{name:"Snooze for 24 hours"}).click();
+  await expect(page.getByText(/Snoozed until/)).toBeVisible();
+  await page.getByRole("button",{name:"Clear disposition"}).click();
+  await expect(page.getByText(/Snoozed until/)).toHaveCount(0);
   await page.getByRole("link",{name:"Overview",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Infrastructure overview"})).toBeVisible();
   await expect(page.getByRole("heading",{name:"Scanner coverage"})).toBeVisible();
@@ -141,8 +156,11 @@ test("live lifecycle provider → native Go runner → Worker → D1 → timelin
   const release=process.env.AFTERMATH_LIVE_VERSION ?? "8.0";
   await registerSoftware(page,product,release);
   const token=await getRunnerToken(page);
-  await execute(runner!,["runner","start","--api",baseURL ?? "","--once"],{
-    env:{...process.env,AFTERMATH_RUNNER_TOKEN:token},
+  const runnerEnv={...process.env,AFTERMATH_RUNNER_TOKEN:token,AFTERMATH_API_URL:baseURL ?? ""};
+  const login=await execute(runner!,["login"],{env:runnerEnv,timeout:10_000});
+  expect(login.stdout).toContain("Authenticated runner");
+  await execute(runner!,["sync"],{
+    env:runnerEnv,
     timeout:50_000,
   });
   await page.getByRole("link",{name:"Scans",exact:true}).click();

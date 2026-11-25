@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
+import {readFile,readdir} from "node:fs/promises";
 import {after,before,test} from "node:test";
 import {getPlatformProxy} from "wrangler";
 import type {Bindings, Fetcher} from "../src/http.ts";
+import {runSchedules} from "../src/schedules.ts";
+import {runNotifications} from "../src/notifications.ts";
+import {runGitHub} from "../src/github-app.ts";
 import {cleanup, createApp} from "../src/index.ts";
 
 const origin = "http://127.0.0.1:8787";
@@ -10,6 +13,7 @@ let dispose: () => Promise<void>;
 let env: Bindings;
 let proof = "";
 let githubIdentity = 42;
+let githubIntegration: Fetcher|undefined;
 const fetchFixture: Fetcher = async (input, init) => {
   const url = new URL(input);
   if (url.pathname === "/login/oauth/access_token") {
@@ -18,7 +22,8 @@ const fetchFixture: Fetcher = async (input, init) => {
     assert.equal(init.body.get("redirect_uri"), origin+"/api/v1/auth/callback");
     return Response.json({access_token:"fixture-provider-token"});
   }
-  if (url.hostname === "api.github.com") return Response.json({id:githubIdentity,login:"fixture-user"+githubIdentity});
+  if (url.hostname === "api.github.com" && url.pathname === "/user") return Response.json({id:githubIdentity,login:"fixture-user"+githubIdentity});
+  if (githubIntegration && ["api.github.com","endoflife.date"].includes(url.hostname)) return githubIntegration(input,init);
   assert.equal(url.hostname,"cloudflare-dns.com");
   assert.equal(url.searchParams.get("type"),"TXT");
   const record = url.searchParams.get("name");
@@ -31,16 +36,19 @@ before(async () => {
   const platform = await getPlatformProxy<Bindings>({configPath:"apps/api/wrangler.jsonc",persist:false});
   dispose = platform.dispose;
   env = {...platform.env,PUBLIC_ORIGIN:origin,GITHUB_CLIENT_ID:"app-fixture",GITHUB_CLIENT_SECRET:"secret-fixture",LIMITER:undefined};
-  const migration = await readFile("migrations/0001_vertical_slice.sql","utf8");
-  const statements = migration.trim().split(/;\n(?=\n|CREATE)/).map(sql=>env.DB.prepare(sql.trim()));
-  await env.DB.batch(statements);
+  for (const file of (await readdir("migrations")).filter(file=>file.endsWith(".sql")).sort()) {
+    const migration = await readFile("migrations/"+file,"utf8");
+    const statements = migration.trim().split(/;\n(?=\n|CREATE|ALTER|INSERT|UPDATE)/).map(sql=>env.DB.prepare(sql.trim()));
+    await env.DB.batch(statements);
+  }
 });
 after(async()=>{await dispose?.();});
 
-async function request(path:string, options: {method?:string; cookie?:string; token?:string; lease?:string; key?:string; body?:object|string; crossOrigin?:boolean} = {}) {
-  const headers = new Headers();
+async function request(path:string, options: {method?:string; cookie?:string; token?:string; lease?:string; key?:string; body?:object|string; crossOrigin?:boolean; detectors?:string; additionalHeaders?:Record<string,string>} = {}) {
+  const headers = new Headers(options.additionalHeaders);
   if (options.cookie) headers.set("Cookie",options.cookie);
   if (options.token) headers.set("Authorization","Bearer "+options.token);
+  if (options.detectors) headers.set("X-Aftermath-Detectors",options.detectors);
   if (options.lease) headers.set("X-Lease-Token",options.lease);
   if (options.key) headers.set("Idempotency-Key",options.key);
   if (options.body!==undefined) headers.set("Content-Type","application/json");
@@ -239,4 +247,159 @@ test("retention prunes expired state while keeping recent jobs", async()=>{
   await expectStatus(await request(workspace+"scans/"+old.id,{cookie:user}),404);
   await expectStatus(await request(workspace+"scans/"+recent.id,{cookie:user}),200);
   assert.equal(await env.DB.prepare("SELECT * FROM oauth_flows WHERE state_hash='expired-fixture'").first(),null);
+});
+
+test("new scanner claims are negotiated and score cron evidence",async()=>{
+  const user=await signIn(74);
+  const workspace=await createWorkspace(user,"Schedule intelligence");
+  const runner=await createRunner(workspace,user);
+  const created=await expectStatus(await request(workspace+"assets",{method:"POST",cookie:user,body:{
+    kind:"cron",name:"Cleanup window",expression:"*/5 * * * *",timezone:"UTC",durationMinutes:12,allowOverlap:false,
+  }}),201);
+  const {id}=await created.json() as {id:string};
+  await expectStatus(await request(workspace+"assets/"+id,{method:"PATCH",cookie:user,body:{criticality:"critical"}}),200);
+  const job=await enqueue(workspace,user,id);
+  await expectStatus(await request("runner/jobs/claim",{method:"POST",token:runner.token}),204);
+  const response=await expectStatus(await request("runner/jobs/claim",{method:"POST",token:runner.token,detectors:"tls,cron"}),200);
+  const claim=await response.json() as {id:string;leaseToken:string;target:object};
+  assert.equal(claim.id,job.id);
+  const now=new Date();
+  const next=new Date(now.getTime()+600_000).toISOString();
+  await expectStatus(await request("runner/jobs/"+job.id+"/results",{method:"POST",token:runner.token,lease:claim.leaseToken,body:{
+    version:1,detector:"cron",outcome:"ok",observedAt:now.toISOString(),durationMs:20,target:claim.target,
+    observation:{kind:"cron",next:[next],horizonDays:90,tightestGapMinutes:5,overlapAt:next,gaps:[],repeats:[]},
+  }}),200);
+  const timeline=await expectStatus(await request(workspace+"timeline",{cookie:user}),200);
+  const {items}=await timeline.json() as {items:{id:string;issue:string;score:number;score_version:number}[]};
+  assert.deepEqual(items.map(({issue,score,score_version})=>({issue,score,score_version})),[{issue:"cron_overlap",score:60,score_version:1}]);
+  const detail=await expectStatus(await request(workspace+"findings/"+items[0].id,{cookie:user}),200);
+  const finding=await detail.json() as {score_detail:{criticality:number}};
+  assert.equal(finding.score_detail.criticality,15);
+});
+
+test("schedules, graph cycles, and credential deadlines contribute to audited risk",async()=>{
+  const user=await signIn(75);
+  const workspace=await createWorkspace(user,"Operational graph");
+  const runner=await createRunner(workspace,user);
+  async function credential(label:string) {
+    const response=await expectStatus(await request(workspace+"assets",{method:"POST",cookie:user,
+      body:{kind:"credential",label,name:label,expiresOn:new Date(Date.now()+3*86400000).toISOString().slice(0,10)}}),201);
+    return (await response.json() as {id:string}).id;
+  }
+  const [root,dependent,indirect]=[await credential("TLS key"),await credential("Gateway"),await credential("Checkout")];
+  for(const edge of [[dependent,root],[indirect,dependent],[root,indirect]]) {
+    await expectStatus(await request(workspace+"dependency-graph/edges",{method:"POST",cookie:user,
+      body:{assetId:edge[0],dependsOnId:edge[1]}}),201);
+  }
+  await expectStatus(await request(workspace+"schedules",{method:"POST",cookie:user,body:{assetId:root,minutes:60}}),201);
+  const now=Date.now();
+  await env.DB.prepare("UPDATE scan_schedules SET next_at=? WHERE asset_id=?").bind(now-1000,root).run();
+  await Promise.all([runSchedules(env.DB,now),runSchedules(env.DB,now)]);
+  assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM scan_jobs WHERE asset_id=?").bind(root).first("n"),1);
+  const claimed=await expectStatus(await request("runner/jobs/claim",{method:"POST",token:runner.token,detectors:"credential"}),200);
+  const job=await claimed.json() as {id:string;leaseToken:string;target:{expiresOn:string}};
+  const supplied={version:1,detector:"credential",target:job.target,durationMs:1,outcome:"ok",
+    observedAt:new Date().toISOString(),observation:{kind:"credential",expiresAt:job.target.expiresOn+"T00:00:00Z"}};
+  await expectStatus(await request("runner/jobs/"+job.id+"/results",{method:"POST",token:runner.token,lease:job.leaseToken,body:supplied}),200);
+  const findingResults=await expectStatus(await request(workspace+"timeline",{cookie:user}),200);
+  const {items}=await findingResults.json() as {items:{id:string}[]};
+  const details=await expectStatus(await request(workspace+"findings/"+items[0].id,{cookie:user}),200);
+  const {affected,risk_history,score_detail}=await details.json() as {
+    affected:{id:string;path:string[]}[];risk_history:unknown[];score_detail:{reach:number};
+  };
+  assert.deepEqual(affected.map(item=>item.path),[[root,dependent],[root,dependent,indirect]]);
+  assert.equal(risk_history.length,1);
+  assert.equal(score_detail.reach,6);
+});
+
+test("notification outbox retries and signs redacted payloads without duplicate alerts",async()=>{
+  const user=await signIn(76);
+  const workspace=await createWorkspace(user,"Notification fixture");
+  const runner=await createRunner(workspace,user);
+  env.NOTIFICATION_KEY="b".repeat(64);
+  env.NOTIFICATION_WEBHOOK_ORIGIN="https://notifications.example.com";
+  const signingKey="test-signing-key-000000000000000";
+  await expectStatus(await request(workspace+"notifications/channels",{method:"POST",cookie:user,body:{
+    name:"Alert fixture",cadence:"immediate",minimum:"medium",configuration:{provider:"webhook",path:"/delivery",signingKey},
+  }}),201);
+  const stored=await env.DB.prepare("SELECT credentials FROM notification_channels WHERE name='Alert fixture'").first<string>("credentials");
+  assert.ok(stored&&!stored.includes(signingKey));
+  const asset=await expectStatus(await request(workspace+"assets",{method:"POST",cookie:user,body:{
+    name:"Private renewal",kind:"credential",label:"Never include this label in an alert",expiresOn:new Date().toISOString().slice(0,10),
+  }}),201);
+  const {id}=await asset.json() as {id:string};
+  await enqueue(workspace,user,id);
+  const claimed=await expectStatus(await request("runner/jobs/claim",{method:"POST",token:runner.token,detectors:"credential"}),200);
+  const job=await claimed.json() as {id:string;leaseToken:string;target:{expiresOn:string}};
+  const report={version:1,detector:"credential",target:job.target,durationMs:1,outcome:"ok",
+    observedAt:new Date().toISOString(),observation:{kind:"credential",expiresAt:job.target.expiresOn+"T00:00:00Z"}};
+  for(let i=0;i<2;i++)await expectStatus(await request("runner/jobs/"+job.id+"/results",{method:"POST",token:runner.token,lease:job.leaseToken,body:report}),200);
+  let sent=0;
+  const send:Fetcher=async(input,init)=>{
+    const headers=new Headers(init?.headers);
+    assert.equal(new URL(input).href,"https://notifications.example.com/delivery");
+    assert.match(headers.get("X-Aftermath-Signature")??"",/^[a-f0-9]{64}$/);
+    assert.equal(typeof init?.body,"string");
+    assert.doesNotMatch(String(init?.body),/Private renewal|Never include|test-signing/);
+    sent++;
+    return new Response(null,{status:sent===1?503:204});
+  };
+  const now=Date.now();
+  await runNotifications(env,send,now);
+  await runNotifications(env,send,now+60_000);
+  assert.equal(sent,1);
+  await runNotifications(env,send,now+5*60_000);
+  assert.equal(sent,2);
+  const delivery=await expectStatus(await request(workspace+"notifications",{cookie:user}),200);
+  const data=await delivery.json() as {deliveries:{attempts:number;status:string}[]};
+  assert.equal(data.deliveries.length,1);
+  assert.equal(data.deliveries[0].attempts,2);
+  assert.equal(data.deliveries[0].status,"sent");
+  delete env.NOTIFICATION_KEY;
+  delete env.NOTIFICATION_WEBHOOK_ORIGIN;
+});
+
+test("GitHub App proves installation ownership and deduplicates signed deliveries",async()=>{
+  const user=await signIn(77);
+  const workspace=await createWorkspace(user,"GitHub fixture");
+  const keys=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"]);
+  const pkcs8=new Uint8Array(await crypto.subtle.exportKey("pkcs8",keys.privateKey));
+  const sha="c".repeat(40);
+  Object.assign(env,{GITHUB_APP_ID:"123456",GITHUB_APP_SLUG:"after-test",GITHUB_WEBHOOK_SECRET:"github-fixture-secret",
+    GITHUB_APP_PRIVATE_KEY:"-----BEGIN PRIVATE KEY-----\n"+btoa(String.fromCharCode(...pkcs8))+"\n-----END PRIVATE KEY-----",
+  });
+  let posted=0;
+  githubIntegration=async(input,init)=>{
+    const url=new URL(input);
+    if(url.hostname==="endoflife.date")return Response.json({result:{releases:[{name:"16",isEol:true,eolFrom:"2023-09-11"}]}});
+    if(url.pathname==="/app/installations/1001")return Response.json({id:1001,target_type:"User",account:{id:77,login:"tester"}});
+    if(url.pathname==="/app/installations/1001/access_tokens")return Response.json({token:"github-fixture-token"});
+    if(url.pathname==="/installation/repositories")return Response.json({repositories:[{id:2001,name:"example",owner:{login:"tester"},default_branch:"main",private:false}]});
+    if(url.pathname.endsWith("/contents/.nvmrc"))return Response.json({type:"file",encoding:"base64",size:4,content:btoa("v16\n")});
+    if(url.pathname.includes("/contents/"))return new Response(null,{status:404});
+    if(url.pathname.includes("/commit")&&url.pathname.endsWith("/check-runs"))return Response.json({check_runs:[]});
+    if(url.pathname.endsWith("/check-runs")&&init?.method==="POST"){
+      assert.match(String(init.body),/"conclusion":"neutral"/);
+      assert.doesNotMatch(String(init.body),/nodejs|2023-09-11/);
+      posted++;return Response.json({id:1},{status:201});
+    }
+    throw new Error("Unexpected GitHub fixture route");
+  };
+  await expectStatus(await request(workspace+"github/installations",{method:"POST",cookie:user,body:{installationId:1001}}),201);
+  await expectStatus(await request(workspace+"github/repositories",{method:"POST",cookie:user,body:{installationId:1001,repositoryId:2001}}),201);
+  const body=JSON.stringify({installation:{id:1001},repository:{id:2001},after:sha,ref:"refs/heads/main"});
+  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(env.GITHUB_WEBHOOK_SECRET),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const mac=await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(body));
+  const signature="sha256="+Array.from(new Uint8Array(mac),part=>part.toString(16).padStart(2,"0")).join("");
+  const headers={"X-GitHub-Delivery":"unique-github-1","X-GitHub-Event":"push","X-Hub-Signature-256":signature};
+  await expectStatus(await request("integrations/github/webhook",{method:"POST",additionalHeaders:headers,body:body+" "}),401);
+  for(let i=0;i<2;i++) await expectStatus(await request("integrations/github/webhook",{method:"POST",additionalHeaders:headers,body}),200);
+  await runGitHub(env,githubIntegration);
+  assert.equal(posted,1);
+  const reviews=await expectStatus(await request(workspace+"github",{cookie:user}),200);
+  const data=await reviews.json() as {activity:{state:string;summary:string}[]};
+  assert.equal(data.activity.length,1);
+  assert.match(data.activity[0].summary,/nodejs/);
+  assert.equal(data.activity[0].state,"completed");
+  githubIntegration=undefined;
 });

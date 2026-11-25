@@ -10,6 +10,7 @@ import {LazyMotion, MotionConfig} from "motion/react";
 import {Landing, Loading} from "./components.tsx";
 import {useReducedMotion} from "./reduced-motion.ts";
 const Dashboard = lazy(()=>import("./dashboard.tsx"));
+const Demo=lazy(()=>import("./demo.tsx"));
 const loadMotion = ()=>import("./motion-features.ts").then(module=>module.default);
 
 const cache = new QueryClient({defaultOptions:{queries:{retry:false,staleTime:5000,refetchOnWindowFocus:false}}});
@@ -28,6 +29,7 @@ function App() {
   const toggleTheme = ()=>setTheme(value=>value==="dark"?"light":"dark");
   return <Routes>
     <Route path="/" element={<Landing theme={theme} toggleTheme={toggleTheme}/>}/>
+    <Route path="/demo" element={<Suspense fallback={<Loading/>}><Demo/></Suspense>}/>
     <Route path="/app/*" element={<Suspense fallback={<main className="sign-in"><Loading/></main>}>
       <Dashboard theme={theme} toggleTheme={toggleTheme}/>
     </Suspense>}/>

@@ -17,7 +17,8 @@ import (
 	"github.com/adityaapraveen/aftermath/engine/internal/contract"
 )
 
-const jobsPath = "/api/v1/runner/jobs/"
+const runnerPath = "/api/v1/runner/"
+const jobsPath = runnerPath + "jobs/"
 
 var (
 	tokenPattern = regexp.MustCompile(`^aft_[a-f0-9]{64}$`)
@@ -62,6 +63,23 @@ type Options struct {
 	Concurrency  int
 	Timeout      time.Duration
 	PollInterval time.Duration
+}
+
+type Session struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspaceId"`
+}
+
+func (c *Client) Verify(ctx context.Context) (Session, error) {
+	res, err := c.send(ctx, http.MethodGet, runnerPath+"session", "", nil, false)
+	if err != nil {
+		return Session{}, err
+	}
+	var session Session
+	if err := json.Unmarshal(res.body, &session); err != nil || !idPattern.MatchString(session.ID) || !idPattern.MatchString(session.WorkspaceID) {
+		return Session{}, errors.New("invalid runner session response")
+	}
+	return session, nil
 }
 
 type scannerFunc func(context.Context, contract.Target) contract.Report
@@ -190,17 +208,22 @@ type response struct {
 }
 
 func (c *Client) request(ctx context.Context, path, lease string, body []byte, retry bool) (response, error) {
+	return c.send(ctx, http.MethodPost, jobsPath+path, lease, body, retry)
+}
+
+func (c *Client) send(ctx context.Context, method, path, lease string, body []byte, retry bool) (response, error) {
 	var last error
 	attempts := 1
 	if retry {
 		attempts = 3
 	}
 	for attempt := range attempts {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+jobsPath+path, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
 		if err != nil {
 			return response{}, err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("X-Aftermath-Detectors", "tls,lifecycle,dns,dependencies,cron,api,credential")
 		if lease != "" {
 			req.Header.Set("X-Lease-Token", lease)
 		}

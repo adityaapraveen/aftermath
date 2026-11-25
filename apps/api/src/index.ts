@@ -1,3 +1,6 @@
+import {githubWebhook, runGitHub} from "./github-app.ts";
+import {runSchedules} from "./schedules.ts";
+import {runNotifications} from "./notifications.ts";
 import openapi from "../../../docs/api/openapi.v1.json" with {type:"json"};
 import {Hono} from "hono";
 import {secureHeaders} from "hono/secure-headers";
@@ -28,13 +31,16 @@ export function createApp(fetcher: Fetcher = (url,init) => fetch(url,init)) {
   app.get("/api/v1/health", c => c.json({status:"ok"}));
   app.get("/api/v1/ready", async c => {
     try {
-      await c.env.DB.prepare("SELECT 1 FROM scan_jobs LIMIT 1").first();
+      await c.env.DB.prepare(`SELECT (SELECT detector FROM scan_jobs LIMIT 1),
+        (SELECT disposition FROM findings LIMIT 1),(SELECT status FROM notification_outbox LIMIT 1),
+        (SELECT state FROM github_activity LIMIT 1),(SELECT asset_id FROM asset_dependencies LIMIT 1)`).first();
       return c.json({status:"ready"});
     } catch {
       return fail(503,"not_ready","Database is unavailable or migrations are pending.");
     }
   });
   app.route("/api/v1/auth",authRoutes(fetcher));
+  app.post("/api/v1/integrations/github/webhook",githubWebhook);
   app.route("/api/v1/workspaces",workspaceRoutes(fetcher));
   app.use("/api/v1/runner/*", async (c,next) => {
     await rate(c,"runner-ip:" + (c.req.header("CF-Connecting-IP") ?? "local"));
@@ -43,6 +49,7 @@ export function createApp(fetcher: Fetcher = (url,init) => fetch(url,init)) {
     c.set("runner",runner);
     await next();
   });
+  app.get("/api/v1/runner/session",c=>c.json({id:c.get("runner").id,workspaceId:c.get("runner").workspace_id}));
   app.post("/api/v1/runner/jobs/claim",claimJob);
   app.post("/api/v1/runner/jobs/:jobId/heartbeat",heartbeat);
   app.post("/api/v1/runner/jobs/:jobId/results",submit);
@@ -58,6 +65,8 @@ export async function cleanup(DB:D1Database) {
     DB.prepare("DELETE FROM oauth_flows WHERE state_hash IN (SELECT state_hash FROM oauth_flows WHERE expires_at<=? ORDER BY expires_at LIMIT 200)").bind(now),
     DB.prepare(`UPDATE scan_jobs SET status='FAILED',finished_at=?,lease_until=NULL,error='Runner lease expired after final attempt.'
       WHERE id IN (SELECT id FROM scan_jobs WHERE status='RUNNING' AND attempts>=3 AND lease_until<=? ORDER BY lease_until LIMIT 200)`).bind(now,now),
+    DB.prepare("DELETE FROM github_activity WHERE id IN (SELECT id FROM github_activity WHERE state IN ('completed','failed') AND created_at<? LIMIT 200)").bind(now-30*day),
+    DB.prepare("DELETE FROM notification_outbox WHERE id IN (SELECT id FROM notification_outbox WHERE status IN ('sent','failed') AND available_at<? LIMIT 200)").bind(now-30*day),
     DB.prepare("DELETE FROM scan_jobs WHERE id IN (SELECT id FROM scan_jobs WHERE finished_at<? ORDER BY finished_at LIMIT 200)").bind(now-30*day),
   ]);
   console.info(JSON.stringify({event:"retention_cleanup",changes:result.map(item => item.meta.changes)}));
@@ -65,7 +74,10 @@ export async function cleanup(DB:D1Database) {
 
 export default {
   fetch: app.fetch,
-  scheduled(_controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
-    ctx.waitUntil(cleanup(env.DB));
+  scheduled(controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    if (controller.cron==="15 * * * *") ctx.waitUntil(cleanup(env.DB));
+    else if (controller.cron==="*/10 * * * *") ctx.waitUntil(runSchedules(env.DB));
+    else if (controller.cron==="2-59/10 * * * *") ctx.waitUntil(runNotifications(env,(url,init)=>fetch(url,init)));
+    else if (controller.cron==="5-59/10 * * * *") ctx.waitUntil(runGitHub(env,(url,init)=>fetch(url,init)));
   },
 };

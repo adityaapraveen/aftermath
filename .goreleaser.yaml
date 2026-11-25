@@ -5,16 +5,34 @@ builds:
     dir: engine
     main: ./cmd/aftermath
     binary: aftermath
-    env: [CGO_ENABLED=0]
-    goos: [linux, darwin, windows]
-    goarch: [amd64, arm64]
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
     ldflags:
-      - -s -w -X main.version={{.Version}}
+      - -s -w -X main.version={{ .Version }}
 archives:
   - ids: [aftermath]
     formats: [tar.gz]
     format_overrides:
       - goos: windows
         formats: [zip]
+    files:
+      - LICENSE
+      - README.md
 checksum:
   name_template: checksums.txt
+signs:
+  - cmd: cosign
+    signature: ${artifact}.sigstore.json
+    args: [sign-blob, '--bundle=${signature}', --yes, '${artifact}']
+    artifacts: checksum
+release:
+  draft: true
