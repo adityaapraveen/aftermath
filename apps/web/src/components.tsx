@@ -1,6 +1,10 @@
+import {AnimatePresence} from "motion/react";
+import * as m from "motion/react-m";
+import {useReducedMotion} from "./reduced-motion.ts";
 import {useId, useState, type FormEvent, type ReactNode} from "react";
-import {Activity, ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, Check, CircleAlert, Fingerprint, Layers3, Moon, Radar, Sun, Terminal} from "lucide-react";
+import {Activity, ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, CircleAlert, Fingerprint, Layers3, Moon, Radar, Sun, Terminal} from "lucide-react";
 import {Link} from "react-router";
+import {ContinuousTabs} from "./watermelon/continuous-tabs.tsx";
 import {type Finding, type Severity, day, deadline} from "./api.ts";
 
 export const grades: Severity[] = ["critical","high","medium","low"];
@@ -61,6 +65,7 @@ export function FindingList({items,link}: {items: Finding[]; link: (finding: Fin
 }
 
 export function Horizon({items,days,start,onSelect}: {items:Finding[]; days:number; start:number; onSelect:(finding:Finding)=>void}) {
+  const reduceMotion = useReducedMotion();
   const finish = start+days*day;
   const events = items.filter(finding=>finding.event_at!==null && finding.event_at>=start && finding.event_at<=finish)
     .sort((a,b)=>(a.event_at ?? 0)-(b.event_at ?? 0));
@@ -76,18 +81,21 @@ export function Horizon({items,days,start,onSelect}: {items:Finding[]; days:numb
     <div className="horizon" aria-label="Dated risk markers">
       <div className="horizon-line"/>
       {Array.from({length:7},(_,index)=><div className="tick" key={index} style={{left:`${index/6*100}%`}}><span>{index===0?"Today":`+${Math.round(days*index/6)}d`}</span></div>)}
-      {markers.map(({finding,offset,lane})=><button key={finding.id}
-        type="button" className={`horizon-marker ${finding.severity} ${finding.category}`}
+      <AnimatePresence initial={false}>{markers.map(({finding,offset,lane})=><m.button key={finding.id}
+        type="button" layout={reduceMotion?false:"position"} initial={reduceMotion?false:{opacity:0}} animate={{opacity:1}} exit={{opacity:0}}
+        transition={{duration:reduceMotion?0:.19,layout:{type:"spring",stiffness:450,damping:38}}}
+        className={`horizon-marker ${finding.severity} ${finding.category}`}
         aria-label={finding.title + ", " + deadline(finding,true)}
         title={finding.title + " (" + deadline(finding,true) + ")"}
         style={{left:`${offset}%`,bottom:`${31+lane*16}px`}}
-        onClick={()=>onSelect(finding)}><i/><span className="marker-connector" style={{height:`${16+lane*16}px`}}/></button>)}
+        onClick={()=>onSelect(finding)}><i/><span className="marker-connector" style={{height:`${16+lane*16}px`}}/></m.button>)}</AnimatePresence>
     </div>
     {markers.length>0 && <div className="horizon-legend"><span><i/>Potential failure</span><span><i/>Scheduled event</span></div>}
   </div>;
 }
 
 const demoNow = Date.now();
+const demoRanges = [{id:"7",label:"7d"},{id:"30",label:"30d"}];
 const demo = [
   {id:"tls",title:"TLS certificate expires soon",asset_name:"checkout.example",detector:"tls",category:"potential_failure",severity:"high",event_at:demoNow+6*day,
    impact:"Clients may reject the current certificate after expiry unless renewal succeeds."},
@@ -100,6 +108,7 @@ const demo = [
 export function Landing({theme, toggleTheme}: {theme:string;toggleTheme:()=>void}) {
   const [days,setDays] = useState(30);
   const [active,setActive] = useState(demo[0]);
+  const reduceMotion = useReducedMotion();
   const visible = demo.filter(finding=>finding.event_at!==null && finding.event_at<=demoNow+days*day);
   return <main className="landing">
     <header className="landing-nav">
@@ -123,16 +132,19 @@ export function Landing({theme, toggleTheme}: {theme:string;toggleTheme:()=>void
         <div className="demo-bar"><span><CalendarDays size={16}/> Failure timeline</span><span className="demo-label">Synthetic data</span></div>
         <div className="demo-inner">
           <div className="section-top"><div><h2 id="demo-title">Upcoming deadlines</h2></div>
-          <div className="segments" aria-label="Demo time range">
-            {[7,30].map(value=><button key={value} type="button" aria-pressed={value===days} onClick={()=>{setDays(value); if(value===7)setActive(demo[0]);}}>{value}d</button>)}
-          </div></div>
+          <ContinuousTabs label="Demo time range" tabs={demoRanges} activeId={String(days)} onChange={value=>{
+            setDays(Number(value));
+            if (value==="7") setActive(demo[0]);
+          }}/></div>
           <Horizon items={visible} days={days} start={demoNow} onSelect={setActive}/>
           <ul className="demo-list">
             {visible.map(finding=><li key={finding.id}><button type="button" aria-pressed={active.id===finding.id} className={active.id===finding.id?"selected":""} onClick={()=>setActive(finding)}>
               <span className={"indicator "+finding.severity}><i/></span><span className="list-copy"><strong>{finding.title}</strong><small>{finding.asset_name}</small></span><span className="list-date">{deadline(finding,true)}</span><Status value={finding.severity}/>
             </button></li>)}
           </ul>
-          <div className="demo-evidence"><Fingerprint size={15}/><div><strong>Potential impact</strong><p>{active.impact}</p></div></div>
+          <div className="demo-evidence"><Fingerprint size={15}/><m.div key={active.id}
+            initial={reduceMotion?false:{opacity:0,y:3}} animate={{opacity:1,y:0}} transition={{duration:reduceMotion?0:.17}}>
+            <strong>Potential impact</strong><p>{active.impact}</p></m.div></div>
         </div>
       </section>
     </section>
@@ -149,13 +161,4 @@ export function Landing({theme, toggleTheme}: {theme:string;toggleTheme:()=>void
     </section>
     <footer className="wrap landing-footer"><Brand/><span>TLS evidence and published support dates.</span><a href="https://github.com/adityaapraveen/aftermath">Source on GitHub <ArrowUpRight size={14}/></a></footer>
   </main>;
-}
-
-export function CopyButton({value}: {value:string}) {
-  const [copied,setCopied] = useState(false);
-  const [error,setError] = useState<unknown>(null);
-  return <><button type="button" className="button secondary" onClick={async()=>{
-    try {await navigator.clipboard.writeText(value);setCopied(true);setError(null);}
-    catch {setError(new Error("Clipboard access was denied. Select and copy the value manually."));}
-  }}>{copied && <Check size={14}/>} {copied?"Copied":"Copy"}</button><ErrorNotice error={error}/></>;
 }

@@ -1,14 +1,29 @@
 import {useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
-import {Activity, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, ExternalLink, Layers3, LogIn, LogOut, Moon, Plus, Radio, ScanLine, Settings2, Sun} from "lucide-react";
+import {Activity, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, ExternalLink, Layers3, LogIn, LogOut, Moon, Plus, Radio, ScanLine, Settings2, ShieldCheck, Sun, TriangleAlert} from "lucide-react";
 import {useState, type FormEvent} from "react";
-import {Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useOutletContext, useParams} from "react-router";
+import {Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useOutletContext, useParams, useSearchParams} from "react-router";
 import {products} from "../../../packages/contracts/products.ts";
 import {type Asset, type Finding, type FindingDetail, type List, type Runner, type Scan, type ScanDetail, type Summary, type Workspace, api, day, deadline, stamp} from "./api.ts";
-import {Brand, CopyButton, Empty, ErrorNotice, FindingList, FormName, Heading, Horizon, Loading, Status, grades} from "./components.tsx";
+import {Brand, Empty, ErrorNotice, FindingList, FormName, Heading, Horizon, Loading, Status, grades} from "./components.tsx";
+import {ContinuousTabs} from "./watermelon/continuous-tabs.tsx";
+import {CopyConfirm} from "./watermelon/copy-confirm.tsx";
+import {GridlineMetric} from "./watermelon/gridline-metric.tsx";
 
 const queryDelay = 15_000;
 const sessionKey = ["session"];
 const workspaceKey = ["workspaces"];
+const periods = [{id:"7",label:"7d"},{id:"30",label:"30d"},{id:"90",label:"90d"}];
+const timelinePeriods = [...periods,{id:"all",label:"All findings"}];
+
+function horizonPath(now: number) {
+  const hour = 3_600_000;
+  const from = now-now%hour;
+  return `timeline?from=${from}&to=${from+91*day}`;
+}
+
+function datedWithin(items: Finding[], anchor: number, days: number) {
+  return items.filter(item=>item.event_at!==null && item.event_at>=anchor && item.event_at<=anchor+days*day);
+}
 
 function endpoint(workspace: string, path: string) {
   return "workspaces/" + workspace + "/" + path;
@@ -28,11 +43,11 @@ function useWorkspace() {
 }
 
 const routes = [
-  {to:"/app", label:"Overview", icon:Activity, end:true},
-  {to:"/app/timeline", label:"Timeline", icon:CalendarDays, end:false},
-  {to:"/app/assets", label:"Assets", icon:Layers3, end:false},
-  {to:"/app/scans", label:"Scans", icon:ScanLine, end:false},
-  {to:"/app/settings", label:"Settings", icon:Settings2, end:false},
+  {to:"/app", label:"Overview", icon:Activity, end:true, queries:["dashboard/summary","scans"]},
+  {to:"/app/timeline", label:"Timeline", icon:CalendarDays, end:false, queries:[]},
+  {to:"/app/assets", label:"Assets", icon:Layers3, end:false, queries:["assets"]},
+  {to:"/app/scans", label:"Scans", icon:ScanLine, end:false, queries:["scans"]},
+  {to:"/app/settings", label:"Settings", icon:Settings2, end:false, queries:["runners","dashboard/summary"]},
 ];
 
 export function Dashboard({theme,toggleTheme}: {theme:string;toggleTheme:()=>void}) {
@@ -68,7 +83,15 @@ export function Dashboard({theme,toggleTheme}: {theme:string;toggleTheme:()=>voi
     </section>
   </main>;
 
+  function warm(id: string,to: string,paths: string[]) {
+    const targets = to==="/app" || to==="/app/timeline" ? [...paths,horizonPath(Date.now())] : paths;
+    for (const path of targets) {
+      void cache.prefetchQuery({queryKey:[id,path],queryFn:()=>api(endpoint(id,path)),staleTime:5000});
+    }
+  }
+
   return <div className="workspace-shell">
+    <a href="#main-content" className="skip-link">Skip to content</a>
     <aside className="sidebar">
       <Brand/>
       <div className="workspace-control">
@@ -79,7 +102,8 @@ export function Dashboard({theme,toggleTheme}: {theme:string;toggleTheme:()=>voi
         </select><button className="button icon secondary" aria-label="Create workspace" onClick={()=>setCreating(!creating)}><Plus size={17}/></button></div>
       </div>
       {workspace && <nav aria-label="Workspace navigation">
-        {routes.map(({to,label,icon:Icon,end})=><NavLink key={to} to={to} end={end}><Icon size={18}/>{label}</NavLink>)}
+        {routes.map(({to,label,icon:Icon,end,queries})=><NavLink key={to} to={to} end={end}
+          onPointerEnter={()=>warm(workspace.id,to,queries)} onFocus={()=>warm(workspace.id,to,queries)}><Icon size={18}/>{label}</NavLink>)}
       </nav>}
       <div className="sidebar-footer"><span className="avatar">{session.data.user.login.slice(0,2).toUpperCase()}</span>
         <span className="account-name">{session.data.user.login}</span>
@@ -88,7 +112,7 @@ export function Dashboard({theme,toggleTheme}: {theme:string;toggleTheme:()=>voi
     <div className="workspace-body">
       <header className="app-topbar"><span>{workspace?.name ?? "Aftermath"} <i>/</i> {routes.findLast(item=>location.pathname.startsWith(item.to))?.label ?? "Overview"}</span>
         <button className="button icon secondary" onClick={toggleTheme} aria-label={modeLabel}>{theme==="dark"?<Sun size={17}/>:<Moon size={17}/>}</button></header>
-      <main className="workspace-content" id="main-content">
+      <main className="workspace-content" id="main-content" tabIndex={-1}>
         <ErrorNotice error={list.error ?? logout.error}/>
         {list.isPending && <Loading/>}
         {(creating || (list.isSuccess && !workspace)) && <section className="panel form-panel new-workspace">
@@ -96,7 +120,7 @@ export function Dashboard({theme,toggleTheme}: {theme:string;toggleTheme:()=>voi
           <FormName label="Workspace name" button="Create workspace" busy={create.isPending} submit={value=>create.mutate(value)}/>
           <ErrorNotice error={create.error}/>
         </section>}
-        {workspace && <Outlet context={workspace}/>}
+        {workspace && <div className="route-content" key={workspace.id+location.pathname}><Outlet context={workspace}/></div>}
       </main>
     </div>
   </div>;
@@ -105,85 +129,113 @@ export function Dashboard({theme,toggleTheme}: {theme:string;toggleTheme:()=>voi
 export function Overview() {
   const {id} = useWorkspace();
   const navigate = useNavigate();
+  const [days,setDays] = useState(30);
+  const [anchor] = useState(Date.now);
   const summary = useData<Summary>(id,"dashboard/summary",true);
-  const timeline = useData<List<Finding>>(id,"timeline",true);
+  const timeline = useData<List<Finding>>(id,horizonPath(anchor),true);
   const scans = useData<List<Scan>>(id,"scans",true);
-  const stats = [
-    {label:"Monitored assets",value:summary.data?.assets,detail:`${summary.data?.verified_domains ?? 0} verified domains`},
-    {label:"Active findings",value:summary.data?.active_findings,detail:"Open or acknowledged"},
-    {label:"Critical upcoming",value:summary.data?.critical_upcoming,detail:"Next 30 days"},
-    {label:"Pending scans",value:summary.data?.pending,detail:"Queued or running"},
-  ];
+  const events = datedWithin(timeline.data?.items ?? [],anchor,days);
+  const data = summary.data;
+
   return <>
-    <Heading title="Infrastructure overview" description="Track verified deadlines, open findings and scanner activity.">
+    <Heading title="Infrastructure overview" description="See what’s coming due and what your runners have verified.">
       <Link className="button primary" to="/app/assets"><Plus size={17}/> Add asset</Link>
     </Heading>
     <ErrorNotice error={summary.error}/>
-    <div className="stat-grid panel">
-      {stats.map(({label,value,detail})=><article className="stat" key={label}>
-        <div>{label}</div><strong>{value ?? "—"}</strong><small>{value===undefined?"Waiting for data":detail}</small>
-      </article>)}
-    </div>
-    <div className="overview-grid">
+    <div className="overview-bento">
+      <div className="overview-metrics" aria-busy={summary.isPending}>
+        <GridlineMetric title="Critical upcoming" value={data?.critical_upcoming} detail="Next 30 days" to="/app/timeline?severity=critical" icon={TriangleAlert} emphasis={!!data?.critical_upcoming}/>
+        <GridlineMetric title="Monitored assets" value={data?.assets} detail={`${data?.verified_domains ?? 0} verified domains`} to="/app/assets" icon={Layers3}/>
+        <GridlineMetric title="Active findings" value={data?.active_findings} detail="Open or acknowledged" to="/app/timeline?range=all&status=active" icon={Activity}/>
+        <GridlineMetric title="Pending scans" value={data?.pending} detail="Queued or running" to="/app/scans" icon={ScanLine}/>
+      </div>
       <section className="panel full-timeline">
-        <div className="section-top"><div><h2>Failure timeline</h2><p>Upcoming deadlines in the next 30 days</p></div>
-          <Link className="text-link" to="/app/timeline">View timeline <ArrowUpRight size={15}/></Link></div>
+        <div className="section-top"><div><h2>Failure timeline</h2><p>{events.length} upcoming {events.length===1?"deadline":"deadlines"}</p></div>
+          <ContinuousTabs label="Overview timeline period" tabs={periods} activeId={String(days)} onChange={value=>setDays(Number(value))}/>
+        </div>
         <ErrorNotice error={timeline.error}/>
         {timeline.isPending && <Loading/>}
-        {timeline.data && <><Horizon items={timeline.data.items} days={30} start={Date.now()} onSelect={finding=>void navigate("/app/findings/"+finding.id)}/>
-        <FindingList items={timeline.data.items.slice(0,5)} link={finding=>"/app/findings/"+finding.id}/></>}
+        {timeline.data && <><Horizon items={events} days={days} start={anchor} onSelect={finding=>void navigate("/app/findings/"+finding.id)}/>
+          <FindingList items={events.slice(0,4)} link={finding=>"/app/findings/"+finding.id}/></>}
+        <div className="panel-footer"><Link className="text-link" to={"/app/timeline?range="+days}>Open timeline <ArrowUpRight size={15}/></Link></div>
       </section>
-      <section className="panel distribution"><div className="section-top"><div><h2>Risk distribution</h2><p>Current findings by severity</p></div></div>
+      <section className="panel scanner-coverage">
+        <div className="section-top"><div><h2>Scanner coverage</h2><p>Assets ready for their next scan</p></div><ShieldCheck size={20} className="coverage-icon" aria-hidden="true"/></div>
         {summary.isPending && <Loading/>}
-        {summary.data && <>
-          <div className="risk-bars">{grades.map(severity=>{
-            const count = summary.data?.severity.find(value=>value.severity===severity)?.count ?? 0;
-            const total = summary.data?.active_findings ?? 0;
-            return <div key={severity}><Status value={severity}/><span className="risk-track"><i className={severity} style={{width:`${total?100*count/total:0}%`}}/></span><strong>{count}</strong></div>;
-          })}</div>
-          <div className="verify-meta"><Activity size={15}/><span>Last successful scan</span><strong>{stamp(summary.data.last_verified)}</strong></div>
-          <div className="verify-meta"><Layers3 size={15}/><span>Software assets</span><strong>{summary.data.software_assets}</strong></div>
+        {data && <>
+          <ul className="coverage-list">
+            <li><span className="small-icon"><Radio size={15}/></span><div><strong>TLS certificates</strong><small>Verified domains</small></div><b>{data.verified_domains}</b></li>
+            <li><span className="small-icon"><Layers3 size={15}/></span><div><strong>Software lifecycle</strong><small>Registered releases</small></div><b>{data.software_assets}</b></li>
+          </ul>
+          <div className="verify-meta"><Activity size={15}/><span>Last successful scan</span><strong>{data.last_verified?stamp(data.last_verified):"Awaiting a scan"}</strong></div>
         </>}
       </section>
+      <section className="panel recent">
+        <div className="section-top"><div><h2>Recent scans</h2><p>Runner jobs and verification outcomes</p></div><Link className="text-link" to="/app/scans">View scans <ArrowUpRight size={15}/></Link></div>
+        <ErrorNotice error={scans.error}/>{scans.isPending && <Loading/>}
+        {scans.data && <ScanRows items={scans.data.items.slice(0,5)}/>}
+      </section>
+      <section className="panel distribution">
+        <div className="section-top"><div><h2>Risk distribution</h2><p>Current findings by severity</p></div></div>
+        {summary.isPending && <Loading/>}
+        {data && <div className="risk-bars">{grades.map(severity=>{
+          const count = data.severity.find(value=>value.severity===severity)?.count ?? 0;
+          const share = data.active_findings?count/data.active_findings:0;
+          return <div key={severity}><Status value={severity}/><span className="risk-track"><i className={severity} style={{transform:`scaleX(${share})`}}/></span><strong>{count}</strong></div>;
+        })}</div>}
+      </section>
     </div>
-    <section className="panel recent"><div className="section-top"><div><h2>Recent scans</h2><p>Runner jobs and verification outcomes</p></div><Link className="text-link" to="/app/scans">View scans <ArrowUpRight size={15}/></Link></div>
-      <ErrorNotice error={scans.error}/>{scans.isPending && <Loading/>}
-      {scans.data && <ScanRows items={scans.data.items.slice(0,5)}/>}
-    </section>
   </>;
 }
 
 export function Timeline() {
   const {id} = useWorkspace();
-  const [days,setDays] = useState(30);
-  const [severity,setSeverity] = useState("all");
+  const [params,setParams] = useSearchParams();
+  const requested = params.get("range");
+  const range = requested && timelinePeriods.some(period=>period.id===requested)?requested:"30";
+  const days = range==="all"?30:Number(range);
+  const severity = grades.find(grade=>grade===params.get("severity")) ?? "all";
+  const statusFilters = ["all","active","open","acknowledged","resolved"];
+  const status = statusFilters.find(value=>value===params.get("status")) ?? "all";
   const [detector,setDetector] = useState("all");
-  const [state,setState] = useState("upcoming");
   const [anchor] = useState(Date.now);
   const [cursor,setCursor] = useState("");
   const navigate = useNavigate();
-  const upcoming = `timeline?from=${anchor}&to=${anchor+days*day}`;
   const findings = cursor ? "findings?cursor="+encodeURIComponent(cursor) : "findings";
-  const source = useData<List<Finding>>(id,state==="upcoming"?upcoming:findings,true);
-  const items = source.data?.items.filter(item=>(severity==="all"||item.severity===severity)&&(detector==="all"||item.detector===detector)) ?? [];
+  const source = useData<List<Finding>>(id,range==="all"?findings:horizonPath(anchor),true);
+  const visible = source.data?.items ?? [];
+  const items = (range==="all"?visible:datedWithin(visible,anchor,days))
+    .filter(item=>(severity==="all"||item.severity===severity)&&(detector==="all"||item.detector===detector))
+    .filter(item=>range!=="all" || status==="all" || (status==="active" ? item.status!=="resolved" : item.status===status));
+
+  function changeFilter(key: string,value: string) {
+    setParams(old=>{
+      const next=new URLSearchParams(old);
+      if ((key==="severity"||key==="status") && value==="all") next.delete(key);
+      else next.set(key,value);
+      return next;
+    },{replace:true});
+    if (key==="range") setCursor("");
+  }
+
   return <>
     <Heading title="Failure timeline" description="See scheduled support changes and potential certificate failures with evidence for each finding."/>
     <section className="panel">
-      <div className="section-top"><div><h2>{state==="upcoming"?"Upcoming deadlines":"Finding history"}</h2><p>{state==="upcoming"?"Dated findings within the selected window.":"Includes current, undated and resolved findings."}</p></div>
-        <div className="segments" aria-label="Timeline period">
-          {[7,30,90].map(value=><button key={value} type="button" aria-pressed={days===value && state==="upcoming"} onClick={()=>{setState("upcoming");setDays(value);}}>{value}d</button>)}
-          <button aria-pressed={state==="all"} onClick={()=>{setState("all");setCursor("");}}>All findings</button>
-        </div>
+      <div className="section-top"><div><h2>{range==="all"?"Finding history":"Upcoming deadlines"}</h2><p>{range==="all"?"Includes current, undated and resolved findings.":"Dated findings within the selected window."}</p></div>
+        <ContinuousTabs label="Timeline period" tabs={timelinePeriods} activeId={range} onChange={value=>changeFilter("range",value)}/>
       </div>
       <div className="filters">
-        <label>Severity <select value={severity} onChange={event=>setSeverity(event.target.value)}><option value="all">All severities</option>{grades.map(grade=><option key={grade}>{grade}</option>)}</select></label>
+        <label>Severity <select value={severity} onChange={event=>changeFilter("severity",event.target.value)}><option value="all">All severities</option>{grades.map(grade=><option key={grade}>{grade}</option>)}</select></label>
         <label>Scanner <select value={detector} onChange={event=>setDetector(event.target.value)}><option value="all">All scanners</option><option value="tls">TLS</option><option value="lifecycle">Lifecycle</option></select></label>
+        {range==="all"&&<label>Status <select value={status} onChange={event=>changeFilter("status",event.target.value)}>
+          <option value="all">All statuses</option><option value="active">Active</option><option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option>
+        </select></label>}
       </div>
       <ErrorNotice error={source.error}/>{source.isPending && <Loading/>}
       {source.data && <>
-        {state==="upcoming" && <Horizon items={items} days={days} start={anchor} onSelect={finding=>void navigate("/app/findings/"+finding.id)}/>}
+        {range!=="all" && <Horizon items={items} days={days} start={anchor} onSelect={finding=>void navigate("/app/findings/"+finding.id)}/>}
         <FindingList items={items} link={finding=>"/app/findings/"+finding.id}/>
-        {state==="all" && <div className="pagination">
+        {range==="all" && <div className="pagination">
           {cursor && <button className="button secondary" onClick={()=>setCursor("")}>First page</button>}
           {source.data.nextCursor && <button className="button secondary" onClick={()=>setCursor(source.data.nextCursor ?? "")}>Older findings <ArrowRight size={15}/></button>}
         </div>}
@@ -337,7 +389,7 @@ export function Settings() {
         {role==="owner"&&<FormName label="Runner name" button="Create runner token" busy={create.isPending} submit={value=>create.mutate(value)}/>}
         <ErrorNotice error={runners.error??create.error??revoke.error}/>{runners.isPending&&<Loading/>}
         {create.data&&<div className="secret-box"><strong>Copy this token now</strong><p>Aftermath displays it once. It expires {stamp(create.data.expiresAt)}.</p>
-          <code>{create.data.token}</code><div className="actions"><CopyButton value={create.data.token}/><button className="button secondary" onClick={()=>create.reset()}>Hide token</button></div>
+          <code>{create.data.token}</code><div className="actions"><CopyConfirm key={create.data.token} value={create.data.token}/><button className="button secondary" onClick={()=>create.reset()}>Hide token</button></div>
           <pre><code>{"# Set AFTERMATH_RUNNER_TOKEN in your environment\naftermath runner start --api "+window.location.origin+" --once"}</code></pre>
         </div>}
         {runners.data?.items.length===0&&<Empty title="No active runners">Create a credential and give it to your Go runner.</Empty>}
@@ -355,4 +407,17 @@ export function Settings() {
   </>;
 }
 
-export function NotFound() { return <Navigate to="/app" replace/>; }
+export default function DashboardRoutes({theme,toggleTheme}: {theme:string;toggleTheme:()=>void}) {
+  return <Routes>
+    <Route element={<Dashboard theme={theme} toggleTheme={toggleTheme}/>}>
+      <Route index element={<Overview/>}/>
+      <Route path="timeline" element={<Timeline/>}/>
+      <Route path="assets" element={<Assets/>}/>
+      <Route path="scans" element={<Scans/>}/>
+      <Route path="scans/:scanId" element={<ScanView/>}/>
+      <Route path="findings/:findingId" element={<FindingView/>}/>
+      <Route path="settings" element={<Settings/>}/>
+      <Route path="*" element={<Navigate to="/app" replace/>}/>
+    </Route>
+  </Routes>;
+}

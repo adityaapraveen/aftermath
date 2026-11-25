@@ -54,6 +54,11 @@ test("landing demo, keyboard filter and sign-in are visible at 320 px",async({pa
   await page.keyboard.press("Enter");
   await expect(filter).toHaveAttribute("aria-pressed","true");
   await expect(page.locator(".demo-list li")).toHaveCount(1);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("button",{name:"30d",exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect(page.locator(".demo-list li")).toHaveCount(3);
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await expect(page.locator(".segment-pill")).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   if (process.env.AFTERMATH_SCREENSHOTS) await page.screenshot({path:process.env.AFTERMATH_SCREENSHOTS+"/landing-mobile.png",fullPage:true});
   await page.getByRole("link",{name:"Open dashboard"}).first().click();
@@ -66,6 +71,10 @@ test("authenticated dashboard registers and queues a scan, then shows evidence f
   await workspace(page,"Browser fixture workspace");
   await registerSoftware(page,"nodejs","22");
   const token=await getRunnerToken(page);
+  await page.context().grantPermissions(["clipboard-read","clipboard-write"],{origin});
+  await page.getByRole("button",{name:"Copy token"}).click();
+  await expect(page.getByRole("button",{name:"Copied"})).toBeVisible();
+  expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(token);
   const auth={Authorization:"Bearer "+token};
   const response=await request.post("/api/v1/runner/jobs/claim",{headers:auth});
   expect(response.status()).toBe(200);
@@ -83,6 +92,15 @@ test("authenticated dashboard registers and queues a scan, then shows evidence f
   await page.getByRole("link",{name:"Timeline",exact:true}).click();
   const link=page.getByRole("link",{name:/Security support ends soon/});
   await expect(link).toBeVisible();
+  const timelineRequests:string[]=[];
+  page.on("request",request=>{
+    if (new URL(request.url()).pathname.endsWith("/timeline")) timelineRequests.push(request.url());
+  });
+  await page.getByRole("button",{name:"7d",exact:true}).click();
+  await expect(link).toBeVisible();
+  await page.getByRole("button",{name:"90d",exact:true}).click();
+  await expect(link).toBeVisible();
+  expect(timelineRequests).toHaveLength(0);
   await page.getByLabel("Severity").selectOption("critical");
   await expect(link).toHaveCount(0);
   await page.getByLabel("Severity").selectOption("medium");
@@ -94,12 +112,24 @@ test("authenticated dashboard registers and queues a scan, then shows evidence f
   await expect(page.locator(".audit-list")).toContainText("acknowledged");
   await page.getByRole("link",{name:"Overview",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Infrastructure overview"})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Scanner coverage"})).toBeVisible();
+  await expect(page.locator(".overview-metrics .metric-link")).toHaveCount(4);
   await expect(page.locator(".recent")).toContainText("completed");
-  if (process.env.AFTERMATH_SCREENSHOTS) await page.screenshot({path:process.env.AFTERMATH_SCREENSHOTS+"/overview.png",fullPage:true});
+  await page.getByRole("link",{name:/Active findings/}).click();
+  await expect(page.getByRole("heading",{name:"Finding history"})).toBeVisible();
+  await expect(page.getByLabel("Status")).toHaveValue("active");
+  await expect(link).toBeVisible();
+  await page.getByLabel("Status").selectOption("resolved");
+  await expect(link).toHaveCount(0);
+  await page.getByRole("link",{name:"Overview",exact:true}).click();
+  await expect(page.locator(".recent")).toContainText("completed");
+  if (process.env.AFTERMATH_SCREENSHOTS) await page.screenshot({path:process.env.AFTERMATH_SCREENSHOTS+"/overview.png",fullPage:true,animations:"disabled"});
   await page.getByRole("button",{name:"Switch to light theme"}).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme","light");
-  await page.setViewportSize({width:320,height:840});
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  for (const width of [768,320]) {
+    await page.setViewportSize({width,height:840});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
 });
 
 test("live lifecycle provider → native Go runner → Worker → D1 → timeline",async({page,baseURL})=>{

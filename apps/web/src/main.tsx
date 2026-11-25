@@ -3,11 +3,14 @@ import "@fontsource/barlow-condensed/latin-600.css";
 import "./style.css";
 
 import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
-import {StrictMode, useEffect, useState} from "react";
+import {lazy, StrictMode, Suspense, useEffect, useState} from "react";
 import {createRoot} from "react-dom/client";
-import {BrowserRouter, Route, Routes, useLocation} from "react-router";
-import {Landing} from "./components.tsx";
-import {Assets, Dashboard, FindingView, NotFound, Overview, ScanView, Scans, Settings, Timeline} from "./dashboard.tsx";
+import {BrowserRouter, Navigate, Route, Routes, useLocation} from "react-router";
+import {LazyMotion, MotionConfig} from "motion/react";
+import {Landing, Loading} from "./components.tsx";
+import {useReducedMotion} from "./reduced-motion.ts";
+const Dashboard = lazy(()=>import("./dashboard.tsx"));
+const loadMotion = ()=>import("./motion-features.ts").then(module=>module.default);
 
 const cache = new QueryClient({defaultOptions:{queries:{retry:false,staleTime:5000,refetchOnWindowFocus:false}}});
 
@@ -25,17 +28,20 @@ function App() {
   const toggleTheme = ()=>setTheme(value=>value==="dark"?"light":"dark");
   return <Routes>
     <Route path="/" element={<Landing theme={theme} toggleTheme={toggleTheme}/>}/>
-    <Route path="/app" element={<Dashboard theme={theme} toggleTheme={toggleTheme}/>}>
-      <Route index element={<Overview/>}/>
-      <Route path="timeline" element={<Timeline/>}/>
-      <Route path="assets" element={<Assets/>}/>
-      <Route path="scans" element={<Scans/>}/>
-      <Route path="scans/:scanId" element={<ScanView/>}/>
-      <Route path="findings/:findingId" element={<FindingView/>}/>
-      <Route path="settings" element={<Settings/>}/>
-    </Route>
-    <Route path="*" element={<NotFound/>}/>
+    <Route path="/app/*" element={<Suspense fallback={<main className="sign-in"><Loading/></main>}>
+      <Dashboard theme={theme} toggleTheme={toggleTheme}/>
+    </Suspense>}/>
+    <Route path="*" element={<Navigate to="/app" replace/>}/>
   </Routes>;
 }
 
-createRoot(document.getElementById("root")!).render(<StrictMode><QueryClientProvider client={cache}><BrowserRouter><App/></BrowserRouter></QueryClientProvider></StrictMode>);
+function Root() {
+  const reduceMotion = useReducedMotion();
+  return <QueryClientProvider client={cache}>
+    <BrowserRouter><MotionConfig reducedMotion={reduceMotion?"always":"never"}>
+      <LazyMotion features={loadMotion} strict><App/></LazyMotion>
+    </MotionConfig></BrowserRouter>
+  </QueryClientProvider>;
+}
+
+createRoot(document.getElementById("root")!).render(<StrictMode><Root/></StrictMode>);

@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2024",
-    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2024",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
@@ -10,7 +14,21 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "allowArbitraryExtensions": true,
-    "types": ["node", "@cloudflare/workers-types", "vite/client"]
+    "types": [
+      "node",
+      "@cloudflare/workers-types",
+      "vite/client"
+    ],
+    "paths": {
+      "@/*": [
+        "./apps/web/src/*"
+      ]
+    }
   },
-  "include": ["apps", "packages", "scripts", "playwright.config.ts"]
+  "include": [
+    "apps",
+    "packages",
+    "scripts",
+    "playwright.config.ts"
+  ]
 }

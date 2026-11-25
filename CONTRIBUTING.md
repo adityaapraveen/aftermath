@@ -9,3 +9,5 @@ Run `go test -race ./...` and `golangci-lint run` from `engine`. When editing th
 Use the normal integration path first. For a stuck job, inspect its state and attempt count, then compare the runner log with the Worker request ID and job ID. Claim or heartbeat authorization errors usually indicate an expired or revoked runner token. A conflict on an authenticated heartbeat indicates a lost lease.
 
 Frontend work follows the checked-in Anthropic frontend-design skill under `.agents/skills/frontend-design`. The source revision and content hash are in `skills-lock.json`.
+
+The overview adapts the [Gridline dashboard card](https://ui.watermelon.sh/dashboard/gridline-dashboard). The timeline and clipboard interactions adapt [Continuous Tabs](https://ui.watermelon.sh/animated-components/continuous-tabs) and [Copy Confirm](https://ui.watermelon.sh/animated-components/copy-confirm). They were installed from the free Watermelon shadcn registry and are maintained locally under `apps/web/src/watermelon`. Preserve the included MIT notice and reuse the existing tokens when replacing a component.
