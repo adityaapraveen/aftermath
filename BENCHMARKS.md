@@ -1,0 +1,18 @@
+# Benchmarks
+
+## Loopback TLS scanner
+
+Measured on 25 November 2026 with Go 1.27.4 on Linux/amd64 and an Intel Core i5-1235U. The in-process fixture serves ECDSA TLS on loopback. A lookup fixture supplies a public-format address to exercise destination policy before the dial is mapped to the fixture. The scanner performs the real handshake, certificate collection and chain validation on every iteration.
+
+```sh
+cd engine
+go test ./internal/scanner -run '^$' -bench '^BenchmarkTLSConcurrent$' -benchtime=100x -count=3 -cpu=1,4,8
+```
+
+Observed ranges across three 100-scan trials per setting:
+
+- **1 worker** averaged 906–1,084 scans/s. Per-trial p50 latency was 0.87–1.02 ms and p95 was 1.30–1.68 ms. Allocations totalled 125–126 kB per scan. Peak sampled goroutine count was 5.
+- **4 workers** averaged 2,997–3,153 scans/s. Per-trial p50 latency was 1.14–1.24 ms and p95 was 1.87–2.06 ms. Allocations totalled about 128 kB per scan. Peak sampled goroutine counts were 13–14.
+- **8 workers** averaged 2,547–2,725 scans/s. Per-trial p50 latency was 2.71–3.01 ms and p95 was 4.04–4.20 ms. Allocations totalled 156–163 kB per scan. Peak sampled goroutine counts were 21–24.
+
+The benchmark observed zero errors across 900 scans. The Go allocation metric includes fixture activity in the same process. It measures allocation volume, while sampled goroutines include client, server and benchmark goroutines. Development machines and real WAN links will produce different results. Measure runner RSS, network limits, provider latency and whole-system throughput independently for capacity planning.

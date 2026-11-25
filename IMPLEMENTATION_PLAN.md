@@ -9,13 +9,15 @@
 
 ## Phase 1
 
-- [ ] D1 migration, GitHub OAuth sessions and workspace membership.
-- [ ] Register software and verify domain ownership.
-- [ ] Enqueue, claim, retry, cancel and commit an authorized scan.
-- [ ] Run the TLS and lifecycle detectors from the CLI and runner.
-- [ ] Display evidence, upcoming deadlines and scan status.
-- [ ] Exercise fixtures across CLI, API, D1 and browser.
-- [ ] Document local and hosted setup.
+- [x] D1 migration, GitHub OAuth sessions and workspace membership.
+- [x] Register software and verify domain ownership.
+- [x] Enqueue, claim, retry, cancel and commit an authorized scan.
+- [x] Run the TLS and lifecycle detectors from the CLI and runner.
+- [x] Display evidence, upcoming deadlines and scan status.
+- [x] Exercise fixtures across CLI, API, D1 and browser.
+- [x] Document local and hosted setup.
+
+Verified the GitHub OAuth and DNS proof flows with provider fixtures. Verified a public TLS handshake and a live endoflife.date result through the native runner, local Worker, D1 and browser. A real OAuth app callback and hosted Cloudflare deployment require operator setup. Phase 1 uses fixed severity bands and exposes individual scanner observations.
 
 ## Subsequent phases
 

@@ -1,0 +1,71 @@
+import openapi from "../../../docs/api/openapi.v1.json" with {type:"json"};
+import {Hono} from "hono";
+import {secureHeaders} from "hono/secure-headers";
+import {authRoutes, readRunner} from "./auth.ts";
+import {type AppEnv, type Bindings, type Fetcher, ApiError, fail, rate, day} from "./http.ts";
+import {claimJob, heartbeat, submit} from "./jobs.ts";
+import {workspaceRoutes} from "./workspaces.ts";
+
+export function createApp(fetcher: Fetcher = (url,init) => fetch(url,init)) {
+  const app = new Hono<AppEnv>();
+  app.use("*", secureHeaders());
+  app.use("*", async (c,next) => {
+    const requestId = crypto.randomUUID();
+    c.set("requestId",requestId);
+    c.header("X-Request-Id",requestId);
+    c.header("Cache-Control","no-store");
+    await next();
+  });
+  app.onError((error,c) => {
+    if (error instanceof ApiError) {
+      return c.json({error:{code:error.code,message:error.message,requestId:c.get("requestId")}},error.status);
+    }
+    console.error(JSON.stringify({event:"request_failed",requestId:c.get("requestId"),method:c.req.method,path:c.req.path,error:error.name,message:error.message.slice(0,400)}));
+    return c.json({error:{code:"internal",message:"The request could not be completed.",requestId:c.get("requestId")}},500);
+  });
+  app.notFound(c => c.json({error:{code:"not_found",message:"Route not found.",requestId:c.get("requestId")}},404));
+  app.get("/api/v1/openapi.json", c => c.json(openapi));
+  app.get("/api/v1/health", c => c.json({status:"ok"}));
+  app.get("/api/v1/ready", async c => {
+    try {
+      await c.env.DB.prepare("SELECT 1 FROM scan_jobs LIMIT 1").first();
+      return c.json({status:"ready"});
+    } catch {
+      return fail(503,"not_ready","Database is unavailable or migrations are pending.");
+    }
+  });
+  app.route("/api/v1/auth",authRoutes(fetcher));
+  app.route("/api/v1/workspaces",workspaceRoutes(fetcher));
+  app.use("/api/v1/runner/*", async (c,next) => {
+    await rate(c,"runner-ip:" + (c.req.header("CF-Connecting-IP") ?? "local"));
+    const runner = await readRunner(c);
+    await rate(c,"runner-workspace:" + runner.workspace_id);
+    c.set("runner",runner);
+    await next();
+  });
+  app.post("/api/v1/runner/jobs/claim",claimJob);
+  app.post("/api/v1/runner/jobs/:jobId/heartbeat",heartbeat);
+  app.post("/api/v1/runner/jobs/:jobId/results",submit);
+  return app;
+}
+
+const app = createApp();
+
+export async function cleanup(DB:D1Database) {
+  const now = Date.now();
+  const result = await DB.batch([
+    DB.prepare("DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE expires_at<=? ORDER BY expires_at LIMIT 200)").bind(now),
+    DB.prepare("DELETE FROM oauth_flows WHERE state_hash IN (SELECT state_hash FROM oauth_flows WHERE expires_at<=? ORDER BY expires_at LIMIT 200)").bind(now),
+    DB.prepare(`UPDATE scan_jobs SET status='FAILED',finished_at=?,lease_until=NULL,error='Runner lease expired after final attempt.'
+      WHERE id IN (SELECT id FROM scan_jobs WHERE status='RUNNING' AND attempts>=3 AND lease_until<=? ORDER BY lease_until LIMIT 200)`).bind(now,now),
+    DB.prepare("DELETE FROM scan_jobs WHERE id IN (SELECT id FROM scan_jobs WHERE finished_at<? ORDER BY finished_at LIMIT 200)").bind(now-30*day),
+  ]);
+  console.info(JSON.stringify({event:"retention_cleanup",changes:result.map(item => item.meta.changes)}));
+}
+
+export default {
+  fetch: app.fetch,
+  scheduled(_controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    ctx.waitUntil(cleanup(env.DB));
+  },
+};

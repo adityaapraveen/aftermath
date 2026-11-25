@@ -1,0 +1,125 @@
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {expect,test,type Page} from "@playwright/test";
+
+const execute=promisify(execFile);
+const session = "e".repeat(64);
+
+async function authenticate(page:Page, origin:string) {
+  await page.context().addCookies([{name:"aftermath_session",value:session,url:origin,httpOnly:true,sameSite:"Lax"}]);
+}
+
+async function registerSoftware(page:Page, product:string, release:string) {
+  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("link",{name:"Assets"}).click();
+  await page.getByRole("button",{name:"Add asset"}).click();
+  await page.getByLabel("Asset type").selectOption("software");
+  await page.getByLabel("Asset name").fill("Production runtime");
+  await page.getByLabel("Product").selectOption(product);
+  await page.getByLabel("Release version").fill(release);
+  await page.getByRole("button",{name:"Register asset"}).click();
+  await expect(page.getByRole("status")).toContainText("Asset registered");
+  await page.locator(".asset").filter({hasText:"Production runtime"}).getByRole("button",{name:"Queue scan"}).click();
+  await expect(page.getByRole("status")).toContainText("Scan queued");
+}
+
+async function getRunnerToken(page:Page) {
+  await page.getByRole("link",{name:"Settings"}).click();
+  await page.getByLabel("Runner name").fill("Verification runner");
+  await page.getByRole("button",{name:"Create runner token"}).click();
+  return await page.locator(".secret-box > code").innerText();
+}
+
+async function workspace(page:Page,name:string) {
+  await page.goto("/app");
+  const createButton = page.getByRole("button",{name:"Create workspace"});
+  await createButton.first().waitFor();
+  if (await page.locator(".workspace-control button").isVisible()) {
+    if (!(await page.getByLabel("Workspace name").isVisible())) {
+      await page.locator(".workspace-control button").click();
+    }
+  }
+  await page.getByLabel("Workspace name").fill(name);
+  await page.locator("form").getByRole("button",{name:"Create workspace"}).click();
+  await expect(page.getByRole("heading",{name:"Infrastructure overview"})).toBeVisible();
+  await expect(page.locator("#workspace-select option:checked")).toHaveText(name);
+}
+
+test("landing demo, keyboard filter and sign-in are visible at 320 px",async({page})=>{
+  await page.setViewportSize({width:320,height:820});
+  await page.goto("/");
+  await expect(page.getByRole("heading",{name:"Know what breaks next."})).toBeVisible();
+  await expect(page.getByText("Synthetic data")).toBeVisible();
+  const filter = page.getByRole("button",{name:"7d",exact:true});
+  await filter.focus();
+  await page.keyboard.press("Enter");
+  await expect(filter).toHaveAttribute("aria-pressed","true");
+  await expect(page.locator(".demo-list li")).toHaveCount(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  if (process.env.AFTERMATH_SCREENSHOTS) await page.screenshot({path:process.env.AFTERMATH_SCREENSHOTS+"/landing-mobile.png",fullPage:true});
+  await page.getByRole("link",{name:"Open dashboard"}).first().click();
+  await expect(page.getByRole("link",{name:"Continue with GitHub"})).toBeVisible();
+});
+
+test("authenticated dashboard registers and queues a scan, then shows evidence from D1",async({page,request,baseURL})=>{
+  const origin=baseURL ?? "";
+  await authenticate(page,origin);
+  await workspace(page,"Browser fixture workspace");
+  await registerSoftware(page,"nodejs","22");
+  const token=await getRunnerToken(page);
+  const auth={Authorization:"Bearer "+token};
+  const response=await request.post("/api/v1/runner/jobs/claim",{headers:auth});
+  expect(response.status()).toBe(200);
+  const job=await response.json() as {id:string;leaseToken:string};
+  const now=Date.now();
+  const policyDate=new Date(now+5*86400000);
+  policyDate.setUTCHours(0,0,0,0);
+  const report={
+    version:1,detector:"lifecycle",target:{kind:"software",product:"nodejs",version:"22"},observedAt:new Date(now).toISOString(),
+    durationMs:85,outcome:"ok",observation:{kind:"release",cycle:"22",supportKnown:true,supportEnded:false,supportEndsAt:policyDate.toISOString(),
+      activeSupportKnown:true,activeSupportEnded:false,activeSupportEndsAt:null,source:"https://endoflife.date/nodejs",fetchedAt:new Date(now).toISOString()},
+  };
+  const submitted=await request.post("/api/v1/runner/jobs/"+job.id+"/results",{headers:{...auth,"X-Lease-Token":job.leaseToken},data:report});
+  expect(submitted.ok()).toBeTruthy();
+  await page.getByRole("link",{name:"Timeline",exact:true}).click();
+  const link=page.getByRole("link",{name:/Security support ends soon/});
+  await expect(link).toBeVisible();
+  await page.getByLabel("Severity").selectOption("critical");
+  await expect(link).toHaveCount(0);
+  await page.getByLabel("Severity").selectOption("medium");
+  await link.click();
+  await expect(page.getByRole("heading",{name:"Supporting evidence"})).toBeVisible();
+  const expectedDate=new Intl.DateTimeFormat("en-US",{dateStyle:"medium",timeZone:"UTC"}).format(policyDate);
+  await expect(page.locator(".detail-grid dd").first()).toHaveText(expectedDate);
+  await page.getByRole("button",{name:"Acknowledge"}).click();
+  await expect(page.locator(".audit-list")).toContainText("acknowledged");
+  await page.getByRole("link",{name:"Overview",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Infrastructure overview"})).toBeVisible();
+  await expect(page.locator(".recent")).toContainText("completed");
+  if (process.env.AFTERMATH_SCREENSHOTS) await page.screenshot({path:process.env.AFTERMATH_SCREENSHOTS+"/overview.png",fullPage:true});
+  await page.getByRole("button",{name:"Switch to light theme"}).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme","light");
+  await page.setViewportSize({width:320,height:840});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test("live lifecycle provider → native Go runner → Worker → D1 → timeline",async({page,baseURL})=>{
+  const runner=process.env.AFTERMATH_LIVE_RUNNER;
+  test.skip(!runner,"Enable an optional live provider smoke test with AFTERMATH_LIVE_RUNNER.");
+  await authenticate(page,baseURL ?? "");
+  await workspace(page,"Live lifecycle workspace");
+  const product=process.env.AFTERMATH_LIVE_PRODUCT ?? "redis";
+  const release=process.env.AFTERMATH_LIVE_VERSION ?? "8.0";
+  await registerSoftware(page,product,release);
+  const token=await getRunnerToken(page);
+  await execute(runner!,["runner","start","--api",baseURL ?? "","--once"],{
+    env:{...process.env,AFTERMATH_RUNNER_TOKEN:token},
+    timeout:50_000,
+  });
+  await page.getByRole("link",{name:"Scans",exact:true}).click();
+  await expect(page.getByRole("link",{name:/Production runtime.*completed/})).toBeVisible();
+  await page.getByRole("link",{name:"Timeline",exact:true}).click();
+  await page.getByRole("button",{name:"90d",exact:true}).click();
+  await expect(page.getByRole("link",{name:/support ends soon/i}).first()).toBeVisible();
+  await page.getByRole("link",{name:/support ends soon/i}).first().click();
+  await expect(page.getByRole("link",{name:"Open evidence source"})).toHaveAttribute("href","https://endoflife.date/"+product);
+});

@@ -8,3 +8,5 @@ Provider documentation reviewed on 25 November 2026.
 - Standard hosted Actions runners in public repositories and Actions on self-hosted runners are free from GitHub. GitHub Free's current private hosted allowance is $12 in monthly included compute, shared with eligible cloud-sandbox usage. Owned runner hardware can have operating costs. [Actions billing](https://docs.github.com/en/actions/concepts/billing-and-usage) and [Included product usage](https://docs.github.com/en/billing/reference/product-usage-included)
 
 Phase 1 configures 20 scan creations per UTC day and workspace, 30 open jobs, two unexpired leases, 50 assets, and 32 KiB per result. Idle runner polling can dominate the request budget. One idle runner per workspace across 100 workspaces at a 30-second interval uses 288,000 requests/day. Use scheduled, bounded runner sessions and check account-wide usage before raising limits.
+
+The Worker rate-limit binding applies approximate per-location request budgets. D1 enforces job and storage-facing workspace caps exactly. The application does not change the underlying Cloudflare or GitHub billing plan.

@@ -1,0 +1,30 @@
+name: Aftermath scheduled runner
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aftermath-scheduled-runner
+  cancel-in-progress: false
+jobs:
+  scan:
+    if: ${{ vars.AFTERMATH_SCANS_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Build scanner
+        run: go build -o aftermath ./cmd/aftermath
+        working-directory: engine
+      - name: Drain eligible jobs
+        run: ./aftermath runner start --once --max-jobs 10
+        working-directory: engine
+        env:
+          AFTERMATH_API_URL: ${{ vars.AFTERMATH_API_URL }}
+          AFTERMATH_RUNNER_TOKEN: ${{ secrets.AFTERMATH_RUNNER_TOKEN }}

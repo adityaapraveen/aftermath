@@ -1,0 +1,8 @@
+**
+!engine/
+!engine/**
+engine/aftermath
+engine/aftermath.exe
+!infrastructure/
+!infrastructure/docker/
+!infrastructure/docker/runner.Dockerfile

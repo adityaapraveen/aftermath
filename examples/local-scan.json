@@ -1,0 +1,6 @@
+{
+  "targets": [
+    {"kind":"domain","host":"example.com"},
+    {"kind":"software","product":"nodejs","version":"22"}
+  ]
+}
