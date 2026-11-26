@@ -145,7 +145,7 @@ export async function verifyDomain(c: AppContext, fetcher: Fetcher) {
   const url = new URL("https://cloudflare-dns.com/dns-query");
   url.search = new URLSearchParams({name: record + ".", type: "TXT"}).toString();
   const response = await fetcher(url, {
-    headers: {Accept: "application/dns-json"}, signal: AbortSignal.timeout(5000), redirect: "error",
+    headers: {Accept: "application/dns-json"}, signal: AbortSignal.timeout(5000), redirect: "manual",
   }).catch(() => fail(502, "dns_unavailable", "The DNS resolver did not respond. Try again."));
   if (!response.ok) fail(502, "dns_unavailable", "The DNS resolver did not respond. Try again.");
   const dns = dnsResponse.safeParse(await response.json().catch(() => null));

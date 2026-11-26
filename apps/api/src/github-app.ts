@@ -30,7 +30,7 @@ async function jwt(env:Bindings) {
 async function github(fetcher:Fetcher,endpoint:string,token:string,send?:unknown,allowMissing=false):Promise<unknown>{
   const url="https://api.github.com"+endpoint;
   const response=await fetcher(url,{method:send===undefined?"GET":"POST",headers:{...standardHeaders,Authorization:"Bearer "+token,
-    ...(send===undefined?{}:{"Content-Type":"application/json"})},body:send===undefined?undefined:JSON.stringify(send),redirect:"error",signal:AbortSignal.timeout(6500)});
+    ...(send===undefined?{}:{"Content-Type":"application/json"})},body:send===undefined?undefined:JSON.stringify(send),redirect:"manual",signal:AbortSignal.timeout(6500)});
   if (allowMissing&&response.status===404) return null;
   if (!response.ok) fail(502,"github_unavailable","GitHub could not complete the application request.");
   const length=Number(response.headers.get("Content-Length")??0);
@@ -202,7 +202,7 @@ async function discoverPin(fetcher:Fetcher,token:string,path:string,commit:strin
 }
 
 async function supportRisk(fetcher:Fetcher,pin:Pin,now:number){
-  const response=await fetcher("https://endoflife.date/api/v1/products/"+pin.slug+"/",{redirect:"error",signal:AbortSignal.timeout(6000)});
+  const response=await fetcher("https://endoflife.date/api/v1/products/"+pin.slug+"/",{redirect:"manual",signal:AbortSignal.timeout(6000)});
   if(!response.ok)throw new Error("Lifecycle feed unavailable");
   const schema=z.object({result:z.object({releases:z.array(z.object({name:z.string(),isEol:z.boolean().nullable().optional(),eolFrom:z.string().nullable().optional()}))})});
   const raw=await response.text();

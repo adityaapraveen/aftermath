@@ -15,11 +15,13 @@ let proof = "";
 let githubIdentity = 42;
 let githubIntegration: Fetcher|undefined;
 const fetchFixture: Fetcher = async (input, init) => {
+  assert.equal(init?.redirect,"manual");
   const url = new URL(input);
   if (url.pathname === "/login/oauth/access_token") {
     assert.ok(init?.body instanceof URLSearchParams);
     assert.match(init.body.get("code_verifier") ?? "", /^[0-9a-f]{64}$/);
     assert.equal(init.body.get("redirect_uri"), origin+"/api/v1/auth/callback");
+    if (init.body.get("code")==="provider-redirect") return Response.redirect("https://elsewhere.example",307);
     return Response.json({access_token:"fixture-provider-token"});
   }
   if (url.hostname === "api.github.com" && url.pathname === "/user") return Response.json({id:githubIdentity,login:"fixture-user"+githubIdentity});
@@ -87,6 +89,16 @@ async function createWorkspace(cookie:string,name:string) {
   const {id} = await response.json() as {id:string};
   return "workspaces/"+id+"/";
 }
+
+test("OAuth rejects an upstream redirect and consumes the state",async()=>{
+  const start=await expectStatus(await request("auth/github"),302);
+  const state=new URL(start.headers.get("location")!).searchParams.get("state");
+  const cookie=start.headers.getSetCookie()[0].split(";")[0];
+  const callback="auth/callback?code=provider-redirect&state="+state;
+  const failure=await expectStatus(await request(callback,{cookie}),502);
+  assert.equal((await failure.json() as {error:{code:string}}).error.code,"github_unavailable");
+  await expectStatus(await request(callback,{cookie}),400);
+});
 
 async function createRunner(workspace:string,cookie:string) {
   const result = await expectStatus(await request(workspace+"runners",{method:"POST",cookie,body:{name:"Runner fixture"}}),201);
@@ -336,6 +348,7 @@ test("notification outbox retries and signs redacted payloads without duplicate 
   for(let i=0;i<2;i++)await expectStatus(await request("runner/jobs/"+job.id+"/results",{method:"POST",token:runner.token,lease:job.leaseToken,body:report}),200);
   let sent=0;
   const send:Fetcher=async(input,init)=>{
+    assert.equal(init?.redirect,"manual");
     const headers=new Headers(init?.headers);
     assert.equal(new URL(input).href,"https://notifications.example.com/delivery");
     assert.match(headers.get("X-Aftermath-Signature")??"",/^[a-f0-9]{64}$/);

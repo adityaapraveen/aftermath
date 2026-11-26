@@ -49,7 +49,7 @@ export function authRoutes(fetcher: Fetcher) {
     if (!flow) fail(400, "oauth_state", "Sign-in expired or was already used.");
     cookie(c, stateCookie, "", 0);
     const tokenResponse = await fetcher("https://github.com/login/oauth/access_token", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(8000),
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(8000),
       headers: {"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"},
       body: new URLSearchParams({
         client_id: c.env.GITHUB_CLIENT_ID ?? "", client_secret: c.env.GITHUB_CLIENT_SECRET ?? "",
@@ -59,7 +59,7 @@ export function authRoutes(fetcher: Fetcher) {
     const token = z.object({access_token: z.string().min(1).max(1024)}).safeParse(await providerJSON(tokenResponse));
     if (!token.success) fail(502, "github_token", "GitHub did not issue an access token.");
     const identityResponse = await fetcher("https://api.github.com/user", {
-      redirect: "error", signal: AbortSignal.timeout(8000),
+      redirect: "manual", signal: AbortSignal.timeout(8000),
       headers: {"Accept": "application/vnd.github+json", "Authorization": `Bearer ${token.data.access_token}`, "User-Agent": "Aftermath"},
     });
     const identity = z.object({id: z.int().positive(), login: z.string().min(1).max(100)}).safeParse(await providerJSON(identityResponse));

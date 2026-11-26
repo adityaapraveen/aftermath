@@ -139,7 +139,7 @@ async function send(env:Bindings,fetcher:Fetcher,config:Config,item:Delivery,now
     }
   }
   headers.set("Idempotency-Key",item.id);
-  const response=await fetcher(url,{method:"POST",headers,body:payload,redirect:"error",signal:AbortSignal.timeout(6000)});
+  const response=await fetcher(url,{method:"POST",headers,body:payload,redirect:"manual",signal:AbortSignal.timeout(6000)});
   if (config.provider==="telegram"&&response.ok) {
     const result=z.object({ok:z.literal(true)}).safeParse(await response.json());
     return result.success;
