@@ -16,6 +16,10 @@ export const schedule = z.strictObject({
   timezone:z.string().min(1).max(64).regex(/^[A-Za-z0-9_+/-]+$/),
   durationMinutes:z.int().min(0).max(1440),
   allowOverlap:z.boolean(),
+  maxRuntimeMinutes:z.int().min(1).max(1440).optional(),
+  completionDeadlineMinutes:z.int().min(1).max(1440).optional(),
+  minIntervalMinutes:z.int().min(1).max(1440).optional(),
+  windowDays:z.int().min(1).max(90).optional(),
 });
 export const jsonTypes=["string","number","boolean","object","array","null"] as const;
 const fieldName=z.string().max(80).regex(/^[A-Za-z_][A-Za-z0-9_-]*$/);
@@ -58,10 +62,16 @@ export const observation = z.union([
   z.strictObject({
     kind:z.literal("dependency"), advisories:z.array(z.string().regex(/^[A-Za-z0-9._-]{1,100}$/)).max(30),
     truncated:z.boolean(), metadataAvailable:z.boolean(), deprecation:z.string().max(240).optional(),
+    upstream:z.strictObject({
+      publishedAt:stamp.optional(),upgradeVersion:z.string().max(96).regex(/^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9+.-]+)?$/).optional(),
+      githubRepo:z.string().regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/).optional(),
+      archived:z.boolean().optional(),lastPushAt:stamp.optional(),
+    }).optional(),
   }),
   z.strictObject({
-    kind:z.literal("cron"), next:z.array(stamp).max(8), horizonDays:z.literal(90),
-    overlapAt:stamp.optional(), tightestGapMinutes:z.number().min(0).nullable(),
+    kind:z.literal("cron"), next:z.array(stamp).max(8), horizonDays:z.int().min(1).max(90),
+    overlapAt:stamp.optional(), runtimeLimitAt:stamp.optional(),completionDeadlineAt:stamp.optional(),frequencyLimitAt:stamp.optional(),
+    tightestGapMinutes:z.number().min(0).nullable(),
     gaps:z.array(stamp).max(8), repeats:z.array(stamp).max(8),
   }),
   z.strictObject({

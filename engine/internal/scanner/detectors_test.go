@@ -91,6 +91,69 @@ func TestCronTransitionsAndOverlap(t *testing.T) {
 	}
 }
 
+func TestCronRuntimeDeadlineAndFrequency(t *testing.T) {
+	now := time.Date(2026, 11, 26, 13, 4, 0, 0, time.UTC)
+	duration, allowOverlap := 12, true
+	result, err := scanCron(t.Context(), contract.Target{
+		Expression: "*/5 * * * *", Timezone: "UTC", DurationMinutes: &duration, AllowOverlap: &allowOverlap,
+		MaxRuntimeMinutes: 8, CompletionDeadlineMinutes: 10, MinIntervalMinutes: 6, WindowDays: 1,
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.HorizonDays != 1 || result.OverlapAt != nil || result.RuntimeLimitAt == nil || result.CompletionDeadlineAt == nil || result.FrequencyLimitAt == nil {
+		t.Fatalf("unexpected policy evidence: %+v", result)
+	}
+	if !result.RuntimeLimitAt.Equal(now.Add(9*time.Minute)) || !result.CompletionDeadlineAt.Equal(now.Add(11*time.Minute)) ||
+		!result.FrequencyLimitAt.Equal(now.Add(6*time.Minute)) {
+		t.Fatalf("incorrect prediction times: %+v", result)
+	}
+}
+
+func TestDependencyMetadataUsesOnlySourceRepository(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body string
+		switch r.URL.Path {
+		case "/systems/NPM/packages/@scope/fixture/versions/1.2.3":
+			body = `{"publishedAt":"2024-09-01T00:00:00Z","relatedProjects":[{"relationType":"ISSUE_TRACKER","projectKey":{"id":"github.com/incorrect/issues"}},{"relationType":"SOURCE_REPO","projectKey":{"id":"github.com/fixture/project"}}]}`
+		case "/systems/NPM/packages/@scope/fixture":
+			body = `{"versions":[{"isDefault":false,"versionKey":{"version":"9.0.0"}},{"isDefault":true,"versionKey":{"version":"2.0.0"}}]}`
+		case "/repos/fixture/project":
+			body = `{"archived":true,"pushed_at":"2025-09-17T00:00:00Z"}`
+		default:
+			t.Errorf("unexpected lookup: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Errorf("write fixture: %v", err)
+		}
+	}))
+	defer server.Close()
+	metadata := observeDependencyUpstream(t.Context(), server.Client(), server.URL, server.URL, contract.Target{Ecosystem: "npm", Package: "@scope/fixture", Version: "1.2.3"})
+	if metadata == nil || metadata.GitHubRepo != "fixture/project" || metadata.UpgradeVersion != "2.0.0" || metadata.PublishedAt == nil ||
+		metadata.Archived == nil || !*metadata.Archived || metadata.LastPushAt == nil {
+		t.Fatalf("unexpected package metadata: %+v", metadata)
+	}
+}
+
+func TestResourceGroupsCompareAcrossTimezones(t *testing.T) {
+	now := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
+	jobs := []CronJob{
+		{Name: "Report", Expression: "0 2 * * *", Timezone: "UTC", DurationMinutes: 40},
+		{Name: "Export", Expression: "0 8 * * *", Timezone: "Asia/Kolkata", DurationMinutes: 20},
+		{Name: "Cleanup", Expression: "50 2 * * *", Timezone: "UTC", DurationMinutes: 5},
+	}
+	conflicts, err := CronConflicts(t.Context(), []CronGroup{{Name: "Database", Jobs: jobs}}, now, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conflicts) != 1 || conflicts[0].FirstJob != "Report" || conflicts[0].OtherJob != "Export" ||
+		!conflicts[0].StartAt.Equal(now.Add(150*time.Minute)) || !conflicts[0].EndAt.Equal(now.Add(160*time.Minute)) {
+		t.Fatalf("unexpected conflicts: %+v", conflicts)
+	}
+}
+
 func TestAPIEvidenceCapturesTypesAndNeverValues(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/health" {

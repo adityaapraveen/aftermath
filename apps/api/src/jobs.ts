@@ -83,6 +83,7 @@ export async function claimJob(c: AppContext) {
           AND (j.status='QUEUED' AND j.available_at<=? OR j.status='RUNNING' AND j.lease_until+((1 << j.attempts)*5000)+abs(random()%5000)<=?)
           AND ${eligibleAsset}
           AND instr(','||?||',',','||${effectiveDetector}||',')>0
+          AND (? OR a.product<>'@cron' OR (json_extract(a.scanner_config,'$.maxRuntimeMinutes','$.completionDeadlineMinutes','$.minIntervalMinutes','$.windowDays')='[null,null,null,null]'))
           AND NOT EXISTS (SELECT 1 FROM scan_jobs active WHERE active.workspace_id=j.workspace_id
             AND active.asset_id=j.asset_id AND active.status='RUNNING' AND active.lease_until>?)
         ORDER BY j.created_at,j.id LIMIT 1
@@ -90,7 +91,7 @@ export async function claimJob(c: AppContext) {
       AND (SELECT count(*) FROM scan_jobs WHERE workspace_id=? AND status='RUNNING' AND lease_until>?)<2
       AND ${liveRunner}
       RETURNING id,asset_id,detector
-    `).bind(runnerId,leaseHash,now+leaseDuration,workspace,maxAttempts,now,now,now-proofAge,capabilities,now,workspace,now,workspace,runnerId,now),
+    `).bind(runnerId,leaseHash,now+leaseDuration,workspace,maxAttempts,now,now,now-proofAge,capabilities,Number(declared.includes("cron-policy")),now,workspace,now,workspace,runnerId,now),
   ]);
   const leased = results[2].results[0];
   if (!leased) return c.body(null, 204);
@@ -176,6 +177,12 @@ export async function submit(c: AppContext) {
     if (duplicate) return c.json({status: duplicate.status, duplicate: true});
     fail(409, "lease_lost", "The scan lease is no longer active.");
   }
-  console.info(JSON.stringify({event:"job_result",requestId:c.get("requestId"),jobId:job,detector:value.detector,status,durationMs:value.durationMs}));
+  let rowsRead=0,rowsWritten=0;
+  for(const statement of committed){
+    rowsRead+=statement.meta.rows_read??0;
+    rowsWritten+=statement.meta.rows_written??0;
+  }
+  console.info(JSON.stringify({event:"job_result",requestId:c.get("requestId"),jobId:job,detector:value.detector,status,durationMs:value.durationMs,
+    d1BatchStatements:committed.length,d1BatchRowsRead:rowsRead,d1BatchRowsWritten:rowsWritten}));
   return c.json({status, duplicate: false});
 }

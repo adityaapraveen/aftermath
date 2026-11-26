@@ -28,20 +28,25 @@ go build -o aftermath ./cmd/aftermath
 ./aftermath scan lifecycle --product nodejs --version 22
 ./aftermath scan dependencies --path .
 ./aftermath scan cron --path ../.github/workflows
+./aftermath scan cron --expression '*/5 * * * *' --duration 12 --complete-within 8 --window 7
+./aftermath scan cron conflicts --config ../examples/cron-groups.json
 ./aftermath scan --config ../examples/local-scan.json --format json > scan.json
 ./aftermath report scan.json
 ```
 
 For discovery without network calls, add `--offline`, for example `./aftermath scan --path . --offline --format json`. Use `--fail-on high` to gate CI. Exit code 0 means the scan completed, 1 means findings met the threshold, and 2 means an input or scan operation failed. Operational errors take precedence. Hosted domain scans require proof of ownership. The supported input formats and remaining work are in the [engineering checklist](IMPLEMENTATION_PLAN.md).
 
+Cron assets can also specify a maximum runtime, completion deadline after start, minimum interval, and a simulation window of up to 90 days. Existing runners keep scanning basic cron assets. Use a runner that advertises `cron-policy` for assets with these settings. The standalone `cron conflicts` command compares scheduled run windows for up to six jobs in each named resource group and reports the first overlap for each pair. It uses configured durations as estimates.
+
+Dependency scans use OSV for advisories and collect optional release and upstream activity metadata from deps.dev, the npm registry, and GitHub. The newer default version is an upgrade candidate. Consult the advisory before treating it as a fix.
+
 ## Install a release archive
 
-When a release is available, download the archive for your OS and architecture and both checksum files from its GitHub release page. Verify the signature with Cosign and then verify the downloaded archive against the checksum file. Replace the example tag below with the release tag. After verification, extract `aftermath` or `aftermath.exe` and put it on your PATH. [GoReleaser signature verification](https://goreleaser.com/customization/sign/sign/)
+Download the archive for your OS and architecture, `checksums.txt`, and `checksums.txt.sig` from the GitHub release. Use the [repository signing key](keys/cli-release.allowed_signers) from a trusted checkout at the release tag. Verify the signature over the checksum file, then verify the downloaded archive. Extract `aftermath` or `aftermath.exe` and put it on your PATH.
 
 ```sh
-cosign verify-blob --bundle checksums.txt.sigstore.json \
-  --certificate-identity 'https://github.com/adityaapraveen/aftermath/.github/workflows/release.yml@refs/tags/v1.2.3' \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' checksums.txt
+ssh-keygen -Y verify -f keys/cli-release.allowed_signers -I aftermath-release \
+  -n aftermath-cli-release -s checksums.txt.sig < checksums.txt
 sha256sum --check --ignore-missing checksums.txt
 ```
 

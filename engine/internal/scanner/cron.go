@@ -17,20 +17,34 @@ import (
 var zoneName = regexp.MustCompile(`^[A-Za-z0-9_+/-]{1,64}$`)
 
 func scanCron(ctx context.Context, target contract.Target, now time.Time) (contract.Cron, error) {
+	result, _, err := simulateCron(ctx, target, now)
+	return result, err
+}
+
+func simulateCron(ctx context.Context, target contract.Target, now time.Time) (contract.Cron, []time.Time, error) {
 	result := contract.Cron{Kind: "cron", HorizonDays: 90, Next: []time.Time{}, Gaps: []time.Time{}, Repeats: []time.Time{}}
 	if len(target.Expression) > 120 || len(strings.Fields(target.Expression)) != 5 || !zoneName.MatchString(target.Timezone) || target.Timezone == "Local" ||
 		target.DurationMinutes == nil || *target.DurationMinutes < 0 || *target.DurationMinutes > 1440 || target.AllowOverlap == nil {
-		return result, errors.New("expected a five-field cron expression, IANA timezone and bounded duration")
+		return result, nil, errors.New("expected a five-field cron expression, IANA timezone and bounded duration")
+	}
+	if target.MaxRuntimeMinutes < 0 || target.MaxRuntimeMinutes > 1440 || target.CompletionDeadlineMinutes < 0 ||
+		target.CompletionDeadlineMinutes > 1440 || target.MinIntervalMinutes < 0 || target.MinIntervalMinutes > 1440 ||
+		target.WindowDays < 0 || target.WindowDays > 90 ||
+		*target.DurationMinutes == 0 && (target.MaxRuntimeMinutes > 0 || target.CompletionDeadlineMinutes > 0) {
+		return result, nil, errors.New("invalid cron policy or missing expected duration")
+	}
+	if target.WindowDays != 0 {
+		result.HorizonDays = target.WindowDays
 	}
 	zone, err := time.LoadLocation(target.Timezone)
 	if err != nil {
-		return result, errors.New("unknown IANA timezone")
+		return result, nil, errors.New("unknown IANA timezone")
 	}
 	schedule, err := cron.ParseStandard(target.Expression)
 	if err != nil {
-		return result, errors.New("invalid cron expression")
+		return result, nil, errors.New("invalid cron expression")
 	}
-	end := now.AddDate(0, 0, 90)
+	end := now.AddDate(0, 0, result.HorizonDays)
 	startWall := wallTime(now.In(zone)).Add(-24 * time.Hour)
 	endWall := wallTime(end.In(zone)).Add(24 * time.Hour)
 	var executions []time.Time
@@ -38,7 +52,7 @@ func scanCron(ctx context.Context, target contract.Target, now time.Time) (contr
 	var offsets []int
 	for candidate := schedule.Next(startWall); !candidate.IsZero() && !candidate.After(endWall); candidate = schedule.Next(candidate) {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return result, nil, err
 		}
 		if candidate.YearDay() != lastDay {
 			lastDay = candidate.YearDay()
@@ -69,6 +83,16 @@ func scanCron(ctx context.Context, target contract.Target, now time.Time) (contr
 	}
 	slices.SortFunc(executions, func(a, b time.Time) int { return a.Compare(b) })
 	result.Next = append(result.Next, executions[:min(len(executions), 8)]...)
+	if len(executions) > 0 {
+		if target.MaxRuntimeMinutes > 0 && *target.DurationMinutes > target.MaxRuntimeMinutes {
+			at := executions[0].Add(time.Duration(target.MaxRuntimeMinutes) * time.Minute)
+			result.RuntimeLimitAt = &at
+		}
+		if target.CompletionDeadlineMinutes > 0 && *target.DurationMinutes > target.CompletionDeadlineMinutes {
+			at := executions[0].Add(time.Duration(target.CompletionDeadlineMinutes) * time.Minute)
+			result.CompletionDeadlineAt = &at
+		}
+	}
 	for i := 1; i < len(executions); i++ {
 		gap := executions[i].Sub(executions[i-1]).Minutes()
 		if result.TightestGapMinutes == nil || gap < *result.TightestGapMinutes {
@@ -78,8 +102,12 @@ func scanCron(ctx context.Context, target contract.Target, now time.Time) (contr
 			at := executions[i]
 			result.OverlapAt = &at
 		}
+		if result.FrequencyLimitAt == nil && target.MinIntervalMinutes > 0 && gap < float64(target.MinIntervalMinutes) {
+			at := executions[i]
+			result.FrequencyLimitAt = &at
+		}
 	}
-	return result, nil
+	return result, executions, nil
 }
 
 func wallTime(local time.Time) time.Time {

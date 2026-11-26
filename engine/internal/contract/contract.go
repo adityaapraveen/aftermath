@@ -5,24 +5,28 @@ import "time"
 const Version = 1
 
 type Target struct {
-	Kind            string   `json:"kind"`
-	Host            string   `json:"host,omitempty"`
-	Product         string   `json:"product,omitempty"`
-	Version         string   `json:"version,omitempty"`
-	Expected        []string `json:"expected,omitempty"`
-	Ecosystem       string   `json:"ecosystem,omitempty"`
-	Package         string   `json:"package,omitempty"`
-	Expression      string   `json:"expression,omitempty"`
-	Timezone        string   `json:"timezone,omitempty"`
-	DurationMinutes *int     `json:"durationMinutes,omitempty"`
-	AllowOverlap    *bool    `json:"allowOverlap,omitempty"`
-	Path            string   `json:"path,omitempty"`
-	ExpectedStatus  int      `json:"expectedStatus,omitempty"`
-	Fields          *[]Field `json:"fields,omitempty"`
-	SunsetDate      string   `json:"sunsetDate,omitempty"`
-	Source          string   `json:"source,omitempty"`
-	Label           string   `json:"label,omitempty"`
-	ExpiresOn       string   `json:"expiresOn,omitempty"`
+	Kind                      string   `json:"kind"`
+	Host                      string   `json:"host,omitempty"`
+	Product                   string   `json:"product,omitempty"`
+	Version                   string   `json:"version,omitempty"`
+	Expected                  []string `json:"expected,omitempty"`
+	Ecosystem                 string   `json:"ecosystem,omitempty"`
+	Package                   string   `json:"package,omitempty"`
+	Expression                string   `json:"expression,omitempty"`
+	Timezone                  string   `json:"timezone,omitempty"`
+	DurationMinutes           *int     `json:"durationMinutes,omitempty"`
+	AllowOverlap              *bool    `json:"allowOverlap,omitempty"`
+	MaxRuntimeMinutes         int      `json:"maxRuntimeMinutes,omitempty"`
+	CompletionDeadlineMinutes int      `json:"completionDeadlineMinutes,omitempty"`
+	MinIntervalMinutes        int      `json:"minIntervalMinutes,omitempty"`
+	WindowDays                int      `json:"windowDays,omitempty"`
+	Path                      string   `json:"path,omitempty"`
+	ExpectedStatus            int      `json:"expectedStatus,omitempty"`
+	Fields                    *[]Field `json:"fields,omitempty"`
+	SunsetDate                string   `json:"sunsetDate,omitempty"`
+	Source                    string   `json:"source,omitempty"`
+	Label                     string   `json:"label,omitempty"`
+	ExpiresOn                 string   `json:"expiresOn,omitempty"`
 }
 
 type Claim struct {
@@ -87,21 +91,33 @@ type DNSAnswer struct {
 }
 
 type Dependency struct {
-	Kind              string   `json:"kind"`
-	Advisories        []string `json:"advisories"`
-	Truncated         bool     `json:"truncated"`
-	Deprecation       string   `json:"deprecation,omitempty"`
-	MetadataAvailable bool     `json:"metadataAvailable"`
+	Kind              string              `json:"kind"`
+	Advisories        []string            `json:"advisories"`
+	Truncated         bool                `json:"truncated"`
+	Deprecation       string              `json:"deprecation,omitempty"`
+	MetadataAvailable bool                `json:"metadataAvailable"`
+	Upstream          *DependencyUpstream `json:"upstream,omitempty"`
+}
+
+type DependencyUpstream struct {
+	PublishedAt    *time.Time `json:"publishedAt,omitempty"`
+	UpgradeVersion string     `json:"upgradeVersion,omitempty"`
+	GitHubRepo     string     `json:"githubRepo,omitempty"`
+	Archived       *bool      `json:"archived,omitempty"`
+	LastPushAt     *time.Time `json:"lastPushAt,omitempty"`
 }
 
 type Cron struct {
-	Kind               string      `json:"kind"`
-	Next               []time.Time `json:"next"`
-	HorizonDays        int         `json:"horizonDays"`
-	OverlapAt          *time.Time  `json:"overlapAt,omitempty"`
-	TightestGapMinutes *float64    `json:"tightestGapMinutes"`
-	Gaps               []time.Time `json:"gaps"`
-	Repeats            []time.Time `json:"repeats"`
+	Kind                 string      `json:"kind"`
+	Next                 []time.Time `json:"next"`
+	HorizonDays          int         `json:"horizonDays"`
+	OverlapAt            *time.Time  `json:"overlapAt,omitempty"`
+	RuntimeLimitAt       *time.Time  `json:"runtimeLimitAt,omitempty"`
+	CompletionDeadlineAt *time.Time  `json:"completionDeadlineAt,omitempty"`
+	FrequencyLimitAt     *time.Time  `json:"frequencyLimitAt,omitempty"`
+	TightestGapMinutes   *float64    `json:"tightestGapMinutes"`
+	Gaps                 []time.Time `json:"gaps"`
+	Repeats              []time.Time `json:"repeats"`
 }
 
 type Field struct {

@@ -170,6 +170,26 @@
             },
             "allowOverlap": {
               "type": "boolean"
+            },
+            "maxRuntimeMinutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1440
+            },
+            "completionDeadlineMinutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1440
+            },
+            "minIntervalMinutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1440
+            },
+            "windowDays": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 90
             }
           },
           "required": [

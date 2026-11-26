@@ -223,7 +223,7 @@ func (c *Client) send(ctx context.Context, method, path, lease string, body []by
 			return response{}, err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.token)
-		req.Header.Set("X-Aftermath-Detectors", "tls,lifecycle,dns,dependencies,cron,api,credential")
+		req.Header.Set("X-Aftermath-Detectors", "tls,lifecycle,dns,dependencies,cron,cron-policy,api,credential")
 		if lease != "" {
 			req.Header.Set("X-Lease-Token", lease)
 		}

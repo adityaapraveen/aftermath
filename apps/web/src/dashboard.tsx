@@ -293,6 +293,7 @@ export function Assets() {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const text=(field:string)=>String(data.get(field)??"");
+    const optionalNumber=(field:string)=>text(field)===""?undefined:Number(text(field));
     const base={kind,name:text("name")};
     let input: Record<string,unknown>;
     switch (kind) {
@@ -303,7 +304,9 @@ export function Assets() {
         fields:text("fields").split(/[ ,]+/).filter(Boolean).map(value=>{const [name,type]=value.split(":");return {name,type};}),
         sunsetDate:text("sunsetDate")||undefined,source:text("source")||undefined};break;
       case "credential": input={...base,label:text("label"),expiresOn:text("expiresOn")};break;
-      case "cron": input={...base,expression:text("expression"),timezone:text("timezone"),durationMinutes:Number(text("duration")),allowOverlap:data.has("overlap")};break;
+      case "cron": input={...base,expression:text("expression"),timezone:text("timezone"),durationMinutes:Number(text("duration")),allowOverlap:data.has("overlap"),
+        maxRuntimeMinutes:optionalNumber("maxRuntimeMinutes"),completionDeadlineMinutes:optionalNumber("completionDeadlineMinutes"),
+        minIntervalMinutes:optionalNumber("minIntervalMinutes"),windowDays:optionalNumber("windowDays")};break;
     }
     submit.mutate(input,{onSuccess:()=>{setForm(false);setFeedback("Asset registered.");}});
   }
@@ -323,7 +326,11 @@ export function Assets() {
           <label>Package name<input name="package" maxLength={214} required/></label><label>Exact version<input name="version" placeholder="1.2.3" maxLength={96} required/></label></>}
         {kind==="cron"&&<><label>Cron expression<input name="expression" placeholder="30 2 * * *" maxLength={120} required/></label>
           <label>IANA timezone<input name="timezone" defaultValue="UTC" maxLength={64} required/></label>
-          <label>Run duration, minutes<input type="number" name="duration" min="0" max="1440" defaultValue="0" required/></label>
+          <label>Expected duration (minutes)<input type="number" name="duration" min="0" max="1440" defaultValue="0" required/></label>
+          <label>Maximum runtime (minutes)<input type="number" name="maxRuntimeMinutes" min="1" max="1440" placeholder="Optional"/></label>
+          <label>Completion deadline after start (minutes)<input type="number" name="completionDeadlineMinutes" min="1" max="1440" placeholder="Optional"/></label>
+          <label>Minimum time between starts (minutes)<input type="number" name="minIntervalMinutes" min="1" max="1440" placeholder="Optional"/></label>
+          <label>Simulation window (days)<input type="number" name="windowDays" min="1" max="90" placeholder="90"/></label>
           <label className="inline-check"><input type="checkbox" name="overlap"/> Allow overlapping runs</label></>}
         {kind==="api"&&<><label>Verified hostname<input name="host" placeholder="api.example.com" maxLength={253} required/></label>
           <label>Read-only path<input name="path" defaultValue="/health" maxLength={200} required/></label>

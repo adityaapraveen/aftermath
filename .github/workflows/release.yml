@@ -10,7 +10,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,11 +19,22 @@ jobs:
         with:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Verify engine
         run: go test -race ./...
         working-directory: engine
       - name: Build and draft signed release
-        run: go run github.com/goreleaser/goreleaser/v2@v2.20.3 release --clean
+        shell: bash
+        run: |
+          umask 077
+          signing_key=$(mktemp "$RUNNER_TEMP/aftermath-signing.XXXXXX")
+          trap 'rm -f "$signing_key"' EXIT
+          test -n "$AFTERMATH_RELEASE_SIGNING_KEY"
+          printf '%s\n' "$AFTERMATH_RELEASE_SIGNING_KEY" > "$signing_key"
+          unset AFTERMATH_RELEASE_SIGNING_KEY
+          expected_key=$(awk '{print $3, $4}' keys/cli-release.allowed_signers)
+          actual_key=$(ssh-keygen -y -f "$signing_key" | awk '{print $1, $2}')
+          test "$expected_key" = "$actual_key"
+          AFTERMATH_RELEASE_SIGNING_KEY_FILE="$signing_key" go run github.com/goreleaser/goreleaser/v2@v2.20.3 release --clean
         env:
+          AFTERMATH_RELEASE_SIGNING_KEY: ${{ secrets.AFTERMATH_RELEASE_SIGNING_KEY }}
           GITHUB_TOKEN: ${{ github.token }}

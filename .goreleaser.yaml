@@ -30,9 +30,9 @@ archives:
 checksum:
   name_template: checksums.txt
 signs:
-  - cmd: cosign
-    signature: ${artifact}.sigstore.json
-    args: [sign-blob, '--bundle=${signature}', --yes, '${artifact}']
+  - cmd: ssh-keygen
+    signature: ${artifact}.sig
+    args: ['-Y', sign, '-f', '{{ .Env.AFTERMATH_RELEASE_SIGNING_KEY_FILE }}', '-n', aftermath-cli-release, '${artifact}']
     artifacts: checksum
 release:
   draft: true

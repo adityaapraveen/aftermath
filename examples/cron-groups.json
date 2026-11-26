@@ -1,0 +1,11 @@
+{
+  "groups": [
+    {
+      "name": "Reporting database",
+      "jobs": [
+        { "name": "Warehouse export", "expression": "0 2 * * *", "timezone": "UTC", "durationMinutes": 45 },
+        { "name": "Daily rollup", "expression": "0 8 * * *", "timezone": "Asia/Kolkata", "durationMinutes": 20 }
+      ]
+    }
+  ]
+}

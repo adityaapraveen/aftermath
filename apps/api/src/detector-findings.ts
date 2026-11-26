@@ -62,7 +62,7 @@ export function evaluateNew(report: Report, evidence: Observation, previous?: Ob
       title:`Published advisory for ${name} ${version}`,category:"misconfiguration",severity:"high",confidence:"high",event:null,
       impact:"The registered version matches a published advisory. Exposure depends on how the dependency is used.",
       source:"https://osv.dev/vulnerability/"+encodeURIComponent(advisory??""),
-      remediation:"Consult the advisory for fixed versions, update the pin and retest the affected service.",
+      remediation:evidence.upstream?.upgradeVersion?"Consult the advisory for fixed versions. The registry defaults to "+evidence.upstream.upgradeVersion+". Confirm it includes a fix and retest before upgrading.":"Consult the advisory for fixed versions, update the pin and retest the affected service.",
     });
     issue("dependency_deprecated",evidence.metadataAvailable,!!evidence.deprecation,{
       title:`${name} ${version} is deprecated`,category:"misconfiguration",severity:"medium",confidence:"high",event:null,
@@ -70,6 +70,16 @@ export function evaluateNew(report: Report, evidence: Observation, previous?: Ob
       source:"https://www.npmjs.com/package/"+encodeURIComponent(name),
       remediation:"Follow the deprecation notice and migrate to a maintained version.",
     });
+    const upstream=evidence.upstream;
+    const repository=upstream?.githubRepo;
+    if(repository&&upstream.archived!==undefined){
+      issue("dependency_archived",true,upstream.archived,{
+        title:"Dependency source repository is archived",category:"potential_failure",severity:"medium",confidence:"medium",event:null,
+        impact:"The mapped upstream repository is read-only. Continued maintenance may depend on a successor project.",
+        source:"https://github.com/"+repository,
+        remediation:"Confirm the repository is the source of this release and look for a supported successor before migrating.",
+      });
+    }
   }
   if (evidence.kind === "cron" && report.target.kind === "cron") {
     const source = "https://www.iana.org/time-zones";
@@ -79,6 +89,9 @@ export function evaluateNew(report: Report, evidence: Observation, previous?: Ob
     issue("cron_skipped",true,evidence.gaps.length>0,timing("Scheduled local time is skipped",evidence.gaps[0],"A clock transition removes the configured wall time.","Use UTC or move the schedule outside the transition window."));
     issue("cron_repeated",true,evidence.repeats.length>0,timing("Scheduled local time occurs twice",evidence.repeats[0],"A scheduler may execute twice depending on its timezone policy.","Verify scheduler behavior and make the job idempotent."));
     issue("cron_overlap",true,!!evidence.overlapAt,timing("Schedule can overlap another run",evidence.overlapAt,"The configured job duration exceeds the interval between runs.","Configure a concurrency guard or increase time between executions."));
+    issue("cron_runtime_limit",report.target.maxRuntimeMinutes!==undefined,!!evidence.runtimeLimitAt,timing("Job may exceed its runtime limit",evidence.runtimeLimitAt,"The expected duration exceeds the configured maximum runtime.","Confirm the measured duration and split the work or adjust the runtime limit."));
+    issue("cron_completion_deadline",report.target.completionDeadlineMinutes!==undefined,!!evidence.completionDeadlineAt,timing("Job may miss its completion deadline",evidence.completionDeadlineAt,"The expected duration extends beyond the configured window after the run starts.","Schedule the job earlier or reduce the expected duration."));
+    issue("cron_frequency_limit",report.target.minIntervalMinutes!==undefined,!!evidence.frequencyLimitAt,timing("Job runs closer together than allowed",evidence.frequencyLimitAt,"Two simulated starts are closer together than the configured minimum interval.","Increase the time between scheduled runs or revise the limit."));
   }
   if(evidence.kind==="api"&&report.target.kind==="api"){
     const target=report.target;

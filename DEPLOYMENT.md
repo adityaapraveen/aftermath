@@ -31,6 +31,10 @@ npx vercel deploy --prod
 
 For Cloudflare-only hosting, follow the Worker steps and use the Worker HTTPS origin as `PUBLIC_ORIGIN`. The Worker serves the static app. `npm run deploy:check` validates the Worker bundle locally. Separate staging and production credentials and database bindings. [Cloudflare D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
 
+## Recovery
+
+Query the current D1 Time Travel bookmark with `npx wrangler d1 time-travel info aftermath --config <production-config>`. The command records a restore point without modifying the database. To rehearse a recovery, create an isolated database, apply all migrations, and seed synthetic rows. Capture its bookmark, change a fixture row, restore using `wrangler d1 time-travel restore <rehearsal-db> --bookmark=<bookmark> --config <rehearsal-config>`, and verify the original value and migration list. A real production restore overwrites changes in the selected database since the bookmark. Capture its current bookmark and pause scan writers before a planned recovery. [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
+
 ## Integrations and runner
 
 - **GitHub App.** Register a separate App with repository Metadata read, Contents read, Checks write, and Pull requests read. Subscribe to push, pull request, installation, and installation repository events. Point the webhook at `/api/v1/integrations/github/webhook` on the public origin. Set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY` (convert GitHub's key to unencrypted PKCS#8 before placing it in the secrets store), and `GITHUB_WEBHOOK_SECRET`. In Settings, link your own personal installation and enroll the repositories you want checked. [GitHub App permissions](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app)

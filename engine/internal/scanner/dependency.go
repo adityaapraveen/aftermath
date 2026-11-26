@@ -9,6 +9,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
 
 	"github.com/adityaapraveen/aftermath/engine/internal/contract"
 )
@@ -16,9 +19,75 @@ import (
 var dependencyName = regexp.MustCompile(`^[A-Za-z0-9@._~+/-]{1,214}$`)
 var dependencyVersion = regexp.MustCompile(`^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9+.-]+)?$`)
 var advisoryID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+var githubProject = regexp.MustCompile(`^github\.com/[a-zA-Z0-9-]{1,39}/[a-zA-Z0-9_.-]{1,100}$`)
 
 func scanDependency(ctx context.Context, target contract.Target) (contract.Dependency, error) {
-	return observeDependency(ctx, providerHTTP, "https://api.osv.dev/v1/query", "https://registry.npmjs.org", target)
+	result, err := observeDependency(ctx, providerHTTP, "https://api.osv.dev/v1/query", "https://registry.npmjs.org", target)
+	if err == nil {
+		metadataContext, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		result.Upstream = observeDependencyUpstream(metadataContext, providerHTTP, "https://api.deps.dev/v3", "https://api.github.com", target)
+	}
+	return result, err
+}
+
+func observeDependencyUpstream(ctx context.Context, client *http.Client, deps, github string, target contract.Target) *contract.DependencyUpstream {
+	version := strings.TrimPrefix(target.Version, "v")
+	if target.Ecosystem == "Go" {
+		version = "v" + version
+	}
+	root := deps + "/systems/" + strings.ToUpper(target.Ecosystem) + "/packages/" + url.PathEscape(target.Package)
+	var current struct {
+		PublishedAt *time.Time `json:"publishedAt"`
+		Projects    []struct {
+			Type string `json:"relationType"`
+			Key  struct {
+				ID string `json:"id"`
+			} `json:"projectKey"`
+		} `json:"relatedProjects"`
+	}
+	var candidates struct {
+		Versions []struct {
+			Key struct {
+				Version string `json:"version"`
+			} `json:"versionKey"`
+			Default    bool `json:"isDefault"`
+			Deprecated bool `json:"isDeprecated"`
+		} `json:"versions"`
+	}
+	metadata := &contract.DependencyUpstream{}
+	if providerJSON(ctx, client, http.MethodGet, root+"/versions/"+url.PathEscape(version), "", "application/json", 256<<10, &current) == nil {
+		metadata.PublishedAt = current.PublishedAt
+		for _, project := range current.Projects {
+			if project.Type == "SOURCE_REPO" && githubProject.MatchString(project.Key.ID) && !strings.HasSuffix(project.Key.ID, "/.") && !strings.HasSuffix(project.Key.ID, "/..") {
+				metadata.GitHubRepo = strings.TrimPrefix(project.Key.ID, "github.com/")
+				break
+			}
+		}
+	}
+	if providerJSON(ctx, client, http.MethodGet, root, "", "application/json", 1<<20, &candidates) == nil {
+		for _, candidate := range candidates.Versions {
+			canonical := "v" + strings.TrimPrefix(candidate.Key.Version, "v")
+			if candidate.Default && !candidate.Deprecated && len(candidate.Key.Version) <= 96 && dependencyVersion.MatchString(candidate.Key.Version) &&
+				semver.IsValid(canonical) && semver.Compare(canonical, "v"+strings.TrimPrefix(version, "v")) > 0 {
+				metadata.UpgradeVersion = candidate.Key.Version
+				break
+			}
+		}
+	}
+	if metadata.GitHubRepo != "" {
+		var project struct {
+			Archived *bool      `json:"archived"`
+			PushedAt *time.Time `json:"pushed_at"`
+		}
+		if providerJSON(ctx, client, http.MethodGet, github+"/repos/"+metadata.GitHubRepo, "", "application/vnd.github+json", 128<<10, &project) == nil {
+			metadata.Archived, metadata.LastPushAt = project.Archived, project.PushedAt
+		}
+	}
+	if metadata.PublishedAt == nil && metadata.UpgradeVersion == "" && metadata.GitHubRepo == "" {
+		return nil
+	}
+	return metadata
 }
 
 func observeDependency(ctx context.Context, client *http.Client, osv, npm string, target contract.Target) (contract.Dependency, error) {

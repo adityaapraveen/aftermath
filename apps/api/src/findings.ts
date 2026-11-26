@@ -107,6 +107,10 @@ export function validateReport(value: Report, now: number) {
     fail(400,"observations","The evidence format does not match the scanned asset.");
   } else if (value.target.kind==="credential"&&evidence.kind==="credential"&&Date.parse(evidence.expiresAt)!==Date.parse(value.target.expiresOn)) {
     fail(400,"expiry_evidence","Credential deadline differs from the registered metadata.");
+  } else if (value.target.kind==="cron"&&evidence.kind==="cron"&&
+    (evidence.horizonDays!==(value.target.windowDays??90)||evidence.runtimeLimitAt&&!value.target.maxRuntimeMinutes||
+      evidence.completionDeadlineAt&&!value.target.completionDeadlineMinutes||evidence.frequencyLimitAt&&!value.target.minIntervalMinutes)) {
+    fail(400,"cron_evidence","Cron evidence must match the configured window and policies.");
   } else if (value.target.kind==="api"&&evidence.kind==="api"&&evidence.shape==="object"&&
     (evidence.fields.length!==value.target.fields.length||evidence.fields.some((entry,index)=>entry.name!==(value.target as Extract<Report["target"],{kind:"api"}>).fields[index].name))) {
     fail(400,"api_evidence","Returned field names must match the registered contract.");
@@ -137,13 +141,14 @@ export async function findingStatements(db: D1Database, workspace: string, job: 
     signal.title,signal.category,signal.severity,signal.confidence,signal.event,signal.impact,signal.source,signal.remediation,
     JSON.stringify(evidence),now,seenAt,seenAt,risk.score,risk.version,JSON.stringify(risk.detail),workspace,job,nonce);
   }));
-  for (const issue of checked) {
-    if (signals.some(signal => signal.issue === issue)) continue;
+  const active = new Set(signals.map(signal=>signal.issue));
+  const resolved = checked.filter(issue=>!active.has(issue));
+  if (resolved.length) {
     statements.push(db.prepare(`
       UPDATE findings SET status='resolved',status_actor='scanner',status_updated_at=?
-      WHERE workspace_id=? AND asset_id=? AND detector=? AND issue=? AND status<>'resolved'
+      WHERE workspace_id=? AND asset_id=? AND detector=? AND issue IN (SELECT value FROM json_each(?)) AND status<>'resolved'
       AND EXISTS (SELECT 1 FROM scan_jobs WHERE workspace_id=? AND id=? AND commit_nonce=?)
-    `).bind(now,workspace,asset,value.detector,issue,workspace,job,nonce));
+    `).bind(now,workspace,asset,value.detector,JSON.stringify(resolved),workspace,job,nonce));
   }
   return statements;
 }

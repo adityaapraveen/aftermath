@@ -266,24 +266,28 @@ test("new scanner claims are negotiated and score cron evidence",async()=>{
   const workspace=await createWorkspace(user,"Schedule intelligence");
   const runner=await createRunner(workspace,user);
   const created=await expectStatus(await request(workspace+"assets",{method:"POST",cookie:user,body:{
-    kind:"cron",name:"Cleanup window",expression:"*/5 * * * *",timezone:"UTC",durationMinutes:12,allowOverlap:false,
+    kind:"cron",name:"Cleanup window",expression:"*/5 * * * *",timezone:"UTC",durationMinutes:12,allowOverlap:false,maxRuntimeMinutes:8,windowDays:30,
   }}),201);
   const {id}=await created.json() as {id:string};
   await expectStatus(await request(workspace+"assets/"+id,{method:"PATCH",cookie:user,body:{criticality:"critical"}}),200);
   const job=await enqueue(workspace,user,id);
   await expectStatus(await request("runner/jobs/claim",{method:"POST",token:runner.token}),204);
-  const response=await expectStatus(await request("runner/jobs/claim",{method:"POST",token:runner.token,detectors:"tls,cron"}),200);
+  await expectStatus(await request("runner/jobs/claim",{method:"POST",token:runner.token,detectors:"tls,cron"}),204);
+  const response=await expectStatus(await request("runner/jobs/claim",{method:"POST",token:runner.token,detectors:"tls,cron,cron-policy"}),200);
   const claim=await response.json() as {id:string;leaseToken:string;target:object};
   assert.equal(claim.id,job.id);
   const now=new Date();
   const next=new Date(now.getTime()+600_000).toISOString();
+  const runtimeLimitAt=new Date(now.getTime()+1_080_000).toISOString();
   await expectStatus(await request("runner/jobs/"+job.id+"/results",{method:"POST",token:runner.token,lease:claim.leaseToken,body:{
     version:1,detector:"cron",outcome:"ok",observedAt:now.toISOString(),durationMs:20,target:claim.target,
-    observation:{kind:"cron",next:[next],horizonDays:90,tightestGapMinutes:5,overlapAt:next,gaps:[],repeats:[]},
+    observation:{kind:"cron",next:[next],horizonDays:30,tightestGapMinutes:5,overlapAt:next,runtimeLimitAt,gaps:[],repeats:[]},
   }}),200);
   const timeline=await expectStatus(await request(workspace+"timeline",{cookie:user}),200);
   const {items}=await timeline.json() as {items:{id:string;issue:string;score:number;score_version:number}[]};
-  assert.deepEqual(items.map(({issue,score,score_version})=>({issue,score,score_version})),[{issue:"cron_overlap",score:60,score_version:1}]);
+  assert.deepEqual(items.map(({issue,score,score_version})=>({issue,score,score_version})),[
+    {issue:"cron_overlap",score:60,score_version:1},{issue:"cron_runtime_limit",score:60,score_version:1},
+  ]);
   const detail=await expectStatus(await request(workspace+"findings/"+items[0].id,{cookie:user}),200);
   const finding=await detail.json() as {score_detail:{criticality:number}};
   assert.equal(finding.score_detail.criticality,15);

@@ -71,7 +71,7 @@ func scanCommand() *cobra.Command {
 	var expected, fields []string
 	var route string
 	var status int
-	var duration int
+	var duration, maxRuntime, completionDeadline, minInterval, windowDays int
 	var overlap bool
 	var timeout time.Duration
 	var concurrency int
@@ -102,8 +102,13 @@ func scanCommand() *cobra.Command {
 	cronCmd.Flags().StringVar(&expression, "expression", "", "standard five-field cron expression")
 	cronCmd.Flags().StringVar(&timezone, "timezone", "UTC", "IANA timezone")
 	cronCmd.Flags().IntVar(&duration, "duration", 0, "configured run time in minutes")
+	cronCmd.Flags().IntVar(&maxRuntime, "max-runtime", 0, "maximum runtime in minutes")
+	cronCmd.Flags().IntVar(&completionDeadline, "complete-within", 0, "completion deadline in minutes after a scheduled start")
+	cronCmd.Flags().IntVar(&minInterval, "min-interval", 0, "minimum permitted time between starts in minutes")
+	cronCmd.Flags().IntVar(&windowDays, "window", 0, "number of days to simulate, defaults to 90")
 	cronCmd.Flags().BoolVar(&overlap, "allow-overlap", false, "scheduler permits concurrent execution")
 	cronCmd.Flags().StringVar(&path, "path", "", "inspect a crontab or GitHub Actions/Kubernetes YAML file or directory")
+	cronCmd.AddCommand(cronConflictsCommand(&format, &failOn, &timeout))
 	apiCmd := &cobra.Command{Use: "api", Short: "Read a contract over pinned public HTTPS", Args: cobra.NoArgs}
 	apiCmd.Flags().StringVar(&domain, "domain", "", "existing public API hostname")
 	apiCmd.Flags().StringVar(&route, "path", "/health", "read-only API path")
@@ -153,7 +158,8 @@ func scanCommand() *cobra.Command {
 				return errors.New("use --path or --expression")
 			}
 			if path == "" {
-				targets = append(targets, contract.Target{Kind: "cron", Expression: expression, Timezone: timezone, DurationMinutes: &duration, AllowOverlap: &overlap})
+				targets = append(targets, contract.Target{Kind: "cron", Expression: expression, Timezone: timezone, DurationMinutes: &duration, AllowOverlap: &overlap,
+					MaxRuntimeMinutes: maxRuntime, CompletionDeadlineMinutes: completionDeadline, MinIntervalMinutes: minInterval, WindowDays: windowDays})
 			}
 		case "lifecycle":
 			if product != "" || release != "" {
@@ -182,6 +188,20 @@ func scanCommand() *cobra.Command {
 				discovered, err = scanner.DiscoverDependencies(path)
 			case "cron":
 				discovered, err = scanner.DiscoverCron(path)
+				for i := range discovered {
+					entry := &discovered[i]
+					if cmd.Flags().Changed("duration") {
+						entry.DurationMinutes = &duration
+					}
+					if cmd.Flags().Changed("timezone") {
+						entry.Timezone = timezone
+					}
+					if cmd.Flags().Changed("allow-overlap") {
+						entry.AllowOverlap = &overlap
+					}
+					entry.MaxRuntimeMinutes, entry.CompletionDeadlineMinutes = maxRuntime, completionDeadline
+					entry.MinIntervalMinutes, entry.WindowDays = minInterval, windowDays
+				}
 			case "scan":
 				for _, discover := range []func(string) ([]contract.Target, error){scanner.Discover, scanner.DiscoverDependencies, scanner.DiscoverCron} {
 					items, discoveryErr := discover(path)
@@ -269,30 +289,35 @@ func scanCommand() *cobra.Command {
 	return scan
 }
 
-func loadConfig(path string) (_ localConfig, err error) {
+func loadConfig(path string) (localConfig, error) {
 	var config localConfig
+	err := readScanConfig(path, &config)
+	return config, err
+}
+
+func readScanConfig(path string, config any) (err error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return config, err
+		return err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 	info, err := file.Stat()
 	if err != nil {
-		return config, err
+		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 32768 {
-		return config, errors.New("configuration must be a regular file under 32 KiB")
+		return errors.New("configuration must be a regular file under 32 KiB")
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, 32769))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&config); err != nil {
-		return config, err
+	if err := decoder.Decode(config); err != nil {
+		return err
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return config, errors.New("configuration must contain one JSON document")
+		return errors.New("configuration must contain one JSON document")
 	}
-	return config, nil
+	return nil
 }
 
 func scanTargets(ctx context.Context, targets []contract.Target, concurrency int, timeout time.Duration) []contract.Report {
@@ -394,6 +419,20 @@ func printReport(cmd *cobra.Command, report contract.Report) {
 		if value.Deprecation != "" {
 			cmd.Println("  This npm release is deprecated.")
 		}
+		if value.Upstream != nil {
+			if value.Upstream.UpgradeVersion != "" {
+				cmd.Printf("  Newer registry default: %s\n", value.Upstream.UpgradeVersion)
+			}
+			if value.Upstream.PublishedAt != nil {
+				cmd.Printf("  Release published: %s\n", value.Upstream.PublishedAt.Format(time.DateOnly))
+			}
+			if value.Upstream.GitHubRepo != "" {
+				cmd.Printf("  Source repository: https://github.com/%s\n", value.Upstream.GitHubRepo)
+			}
+			if value.Upstream.Archived != nil && *value.Upstream.Archived {
+				cmd.Println("  The mapped source repository is archived.")
+			}
+		}
 	case contract.Cron:
 		cmd.Printf("  %d preview executions, %d skipped times, %d repeated times\n", len(value.Next), len(value.Gaps), len(value.Repeats))
 		for _, at := range value.Next {
@@ -401,6 +440,18 @@ func printReport(cmd *cobra.Command, report contract.Report) {
 		}
 		if value.OverlapAt != nil {
 			cmd.Printf("  First predicted overlap: %s\n", value.OverlapAt.Format(time.RFC3339))
+		}
+		for _, policy := range []struct {
+			label string
+			at    *time.Time
+		}{
+			{"expected to exceed runtime limit", value.RuntimeLimitAt},
+			{"expected to miss completion deadline", value.CompletionDeadlineAt},
+			{"starts closer together than allowed", value.FrequencyLimitAt},
+		} {
+			if policy.at != nil {
+				cmd.Printf("  %s: %s\n", policy.label, policy.at.Format(time.RFC3339))
+			}
 		}
 	case contract.API:
 		cmd.Printf("  Status: %d | content type: %s | JSON: %s\n", value.Status, value.ContentType, value.Shape)
@@ -460,11 +511,12 @@ func reportSeverity(report contract.Report) int {
 		if len(value.Advisories) > 0 {
 			return 3
 		}
-		if value.Deprecation != "" {
+		if value.Deprecation != "" || value.Upstream != nil && value.Upstream.Archived != nil && *value.Upstream.Archived {
 			return 2
 		}
 	case contract.Cron:
-		if len(value.Gaps)+len(value.Repeats) > 0 || value.OverlapAt != nil {
+		if len(value.Gaps)+len(value.Repeats) > 0 || value.OverlapAt != nil || value.RuntimeLimitAt != nil ||
+			value.CompletionDeadlineAt != nil || value.FrequencyLimitAt != nil {
 			return 2
 		}
 	case contract.DNS:

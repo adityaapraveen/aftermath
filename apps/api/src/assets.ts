@@ -97,6 +97,9 @@ export async function registerAsset(c: AppContext) {
       if (profile.timezone === "Local" || profile.expression.split(/\s+/).length !== 5) {
         fail(400,"schedule_input","Use five cron fields and an explicit IANA timezone.");
       }
+      if (profile.durationMinutes===0&&(profile.maxRuntimeMinutes!==undefined||profile.completionDeadlineMinutes!==undefined)) {
+        fail(400,"schedule_duration","Enter an expected duration to evaluate time limits or deadlines.");
+      }
       try { new Intl.DateTimeFormat("en", {timeZone: profile.timezone}); }
       catch { fail(400,"timezone","Choose a recognized IANA timezone."); }
       value = profile.timezone + " " + profile.expression;
