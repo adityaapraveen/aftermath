@@ -121,9 +121,8 @@ export function validateReport(value: Report, now: number) {
   }
 }
 
-export async function findingStatements(db: D1Database, workspace: string, job: string, asset: string, nonce: string, value: Report, evidence: Observation, now: number, criticality: Criticality, previous?: Observation, impacted = 0, mitigated = false) {
+export async function findingStatements(db: D1Database, workspace: string, job: string, asset: string, nonce: string, value: Report, evidence: Observation, now: number, criticality: Criticality, {signals,checked}:ReturnType<typeof evaluate>, impacted: number, mitigated: boolean) {
   const seenAt = Date.parse(value.observedAt);
-  const {signals, checked} = evaluate(value, seenAt, previous);
   const statements = await Promise.all(signals.map(async signal => {
     const risk = scoreFinding(signal,seenAt,criticality,impacted,mitigated);
     return db.prepare(`

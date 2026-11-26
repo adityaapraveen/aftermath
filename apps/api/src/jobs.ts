@@ -3,7 +3,7 @@ import {readGraph} from "./dependency-graph.ts";
 import {z} from "zod";
 import {claim, detector, observation, report} from "../../../packages/contracts/index.ts";
 import {asTarget, defaultDetector, eligibleAsset, proofAge, type StoredAsset} from "./assets.ts";
-import {detectorFor, findingStatements, validateReport} from "./findings.ts";
+import {detectorFor, evaluate, findingStatements, validateReport} from "./findings.ts";
 import {detectorNames, type Detector} from "../../../packages/contracts/detectors.ts";
 import {type AppContext, type Runner, body, changed, day, decodeJSON, fail, parse, randomToken, rawBody, sha256} from "./http.ts";
 
@@ -167,8 +167,9 @@ export async function submit(c: AppContext) {
         ORDER BY j.finished_at DESC LIMIT 1`).bind(workspace,row.asset_id).first<{observation:string}>();
       if (stored) previous = observation.safeParse(JSON.parse(stored.observation)).data;
     }
-    const impacted=trace(await readGraph(DB,workspace),row.asset_id,"downstream").length;
-    statements.push(...await findingStatements(DB,workspace,job,row.asset_id,nonce,value,success,now,row.criticality,previous,impacted,row.mitigated===1));
+    const evaluation=evaluate(value,Date.parse(value.observedAt),previous);
+    const impacted=evaluation.signals.length ? trace(await readGraph(DB,workspace),row.asset_id,"downstream").length : 0;
+    statements.push(...await findingStatements(DB,workspace,job,row.asset_id,nonce,value,success,now,row.criticality,evaluation,impacted,row.mitigated===1));
   }
   const committed = await DB.batch(statements);
   if (!changed(committed[0])) {

@@ -317,7 +317,7 @@
       ]
     },
     "observation": {
-      "anyOf": [
+      "oneOf": [
         {
           "type": "object",
           "properties": {

@@ -42,7 +42,7 @@ export const target = z.discriminatedUnion("kind", [
 ]);
 
 const stamp = z.iso.datetime();
-export const observation = z.union([
+export const observation = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("certificate"),
     issuer: z.string().max(1024), subject: z.string().max(1024),
