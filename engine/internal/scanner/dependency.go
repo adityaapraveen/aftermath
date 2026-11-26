@@ -20,6 +20,7 @@ var dependencyName = regexp.MustCompile(`^[A-Za-z0-9@._~+/-]{1,214}$`)
 var dependencyVersion = regexp.MustCompile(`^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9+.-]+)?$`)
 var advisoryID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 var githubProject = regexp.MustCompile(`^github\.com/[a-zA-Z0-9-]{1,39}/[a-zA-Z0-9_.-]{1,100}$`)
+var githubRepositoryIDPath = regexp.MustCompile(`^/repositories/[1-9][0-9]{0,19}$`)
 
 func scanDependency(ctx context.Context, target contract.Target) (contract.Dependency, error) {
 	result, err := observeDependency(ctx, providerHTTP, "https://api.osv.dev/v1/query", "https://registry.npmjs.org", target)
@@ -77,11 +78,25 @@ func observeDependencyUpstream(ctx context.Context, client *http.Client, deps, g
 	}
 	if metadata.GitHubRepo != "" {
 		var project struct {
+			FullName string     `json:"full_name"`
 			Archived *bool      `json:"archived"`
 			PushedAt *time.Time `json:"pushed_at"`
 		}
-		if providerJSON(ctx, client, http.MethodGet, github+"/repos/"+metadata.GitHubRepo, "", "application/vnd.github+json", 128<<10, &project) == nil {
+		err := providerJSON(ctx, client, http.MethodGet, github+"/repos/"+metadata.GitHubRepo, "", "application/vnd.github+json", 128<<10, &project)
+		var status *providerStatusError
+		if errors.As(err, &status) && (status.status == http.StatusMovedPermanently || status.status == http.StatusPermanentRedirect) {
+			origin, originErr := url.Parse(github)
+			dest, destErr := url.Parse(status.location)
+			if originErr == nil && destErr == nil && origin.Scheme == dest.Scheme && origin.Host == dest.Host && dest.User == nil &&
+				dest.RawQuery == "" && !dest.ForceQuery && dest.Fragment == "" && githubRepositoryIDPath.MatchString(dest.EscapedPath()) {
+				err = providerJSON(ctx, client, http.MethodGet, github+dest.EscapedPath(), "", "application/vnd.github+json", 128<<10, &project)
+			}
+		}
+		if err == nil {
 			metadata.Archived, metadata.LastPushAt = project.Archived, project.PushedAt
+			if githubProject.MatchString("github.com/"+project.FullName) && !strings.HasSuffix(project.FullName, "/.") && !strings.HasSuffix(project.FullName, "/..") {
+				metadata.GitHubRepo = project.FullName
+			}
 		}
 	}
 	if metadata.PublishedAt == nil && metadata.UpgradeVersion == "" && metadata.GitHubRepo == "" {

@@ -119,7 +119,10 @@ func TestDependencyMetadataUsesOnlySourceRepository(t *testing.T) {
 		case "/systems/NPM/packages/@scope/fixture":
 			body = `{"versions":[{"isDefault":false,"versionKey":{"version":"9.0.0"}},{"isDefault":true,"versionKey":{"version":"2.0.0"}}]}`
 		case "/repos/fixture/project":
-			body = `{"archived":true,"pushed_at":"2025-09-17T00:00:00Z"}`
+			http.Redirect(w, r, "http://"+r.Host+"/repositories/42", http.StatusMovedPermanently)
+			return
+		case "/repositories/42":
+			body = `{"full_name":"current/project","archived":true,"pushed_at":"2025-09-17T00:00:00Z"}`
 		default:
 			t.Errorf("unexpected lookup: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -130,8 +133,10 @@ func TestDependencyMetadataUsesOnlySourceRepository(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	metadata := observeDependencyUpstream(t.Context(), server.Client(), server.URL, server.URL, contract.Target{Ecosystem: "npm", Package: "@scope/fixture", Version: "1.2.3"})
-	if metadata == nil || metadata.GitHubRepo != "fixture/project" || metadata.UpgradeVersion != "2.0.0" || metadata.PublishedAt == nil ||
+	client := server.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	metadata := observeDependencyUpstream(t.Context(), client, server.URL, server.URL, contract.Target{Ecosystem: "npm", Package: "@scope/fixture", Version: "1.2.3"})
+	if metadata == nil || metadata.GitHubRepo != "current/project" || metadata.UpgradeVersion != "2.0.0" || metadata.PublishedAt == nil ||
 		metadata.Archived == nil || !*metadata.Archived || metadata.LastPushAt == nil {
 		t.Fatalf("unexpected package metadata: %+v", metadata)
 	}

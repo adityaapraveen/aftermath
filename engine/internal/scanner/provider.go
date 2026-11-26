@@ -16,12 +16,22 @@ var providerHTTP = &http.Client{
 	CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+type providerStatusError struct {
+	status   int
+	location string
+}
+
+func (e *providerStatusError) Error() string {
+	return fmt.Sprintf("provider returned HTTP %d", e.status)
+}
+
 func providerJSON(ctx context.Context, client *http.Client, method, endpoint, payload, accept string, limit int64, result any) (err error) {
 	request, err := http.NewRequestWithContext(ctx, method, endpoint, strings.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Accept", accept)
+	request.Header.Set("User-Agent", "Aftermath")
 	if payload != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -31,7 +41,7 @@ func providerJSON(ctx context.Context, client *http.Client, method, endpoint, pa
 	}
 	defer func() { err = errors.Join(err, response.Body.Close()) }()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("provider returned HTTP %d", response.StatusCode)
+		return &providerStatusError{status: response.StatusCode, location: response.Header.Get("Location")}
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(raw)) > limit {
