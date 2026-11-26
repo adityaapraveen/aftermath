@@ -15,7 +15,7 @@
 - [x] Verify a scheduled notification against an HMAC-validating Cloudflare receiver. The production test channel has been removed.
 - [x] Verify production D1 has a backup bookmark and restore a deliberately modified synthetic row in a separate, schema-matched database.
 - [ ] Verify repository review using the production GitHub App and its selected installation.
-- [ ] Publish and independently verify the first signed CLI release in GitHub.
+- [x] Publish and independently verify the [signed v0.1.0 CLI prerelease](https://github.com/adityaapraveen/aftermath/releases/tag/v0.1.0). Verified the detached signature and all six checksums, then ran the Linux AMD64 binary.
 - [ ] Measure sustained Worker CPU and D1 load against the free-plan budget. A small production smoke sample is recorded in [Benchmarks](BENCHMARKS.md).
 
 ## Remaining specification coverage
