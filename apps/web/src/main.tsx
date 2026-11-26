@@ -1,4 +1,3 @@
-import "@fontsource-variable/dm-sans/index.css";
 import "@fontsource/barlow-condensed/latin-600.css";
 import "./style.css";
 

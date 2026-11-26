@@ -1,6 +1,13 @@
 {
   "version": 2,
   "skills": {
+    "anti-slop-ui": {
+      "source": "Surajmaurya1/anti-slop-ui",
+      "commit": "828a28b1a0ad8d799dd39282bfa3c1013880944d",
+      "sourceType": "github",
+      "skillPath": "skills/anti-slop-ui/SKILL.md",
+      "computedHash": "37117c10db6dc030551269cc778cc99e77aa049147a5ab26c69f0c8bfbecdbe0"
+    },
     "frontend-design": {
       "source": "anthropics/skills",
       "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
