@@ -382,6 +382,7 @@ test("GitHub App proves installation ownership and deduplicates signed deliverie
   const keys=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:Uint8Array.of(1,0,1),hash:"SHA-256"},true,["sign","verify"]);
   const pkcs8=new Uint8Array(await crypto.subtle.exportKey("pkcs8",keys.privateKey));
   const sha="c".repeat(40);
+  const installationAccessToken="ghs_"+"a".repeat(516);
   Object.assign(env,{GITHUB_APP_ID:"123456",GITHUB_APP_SLUG:"after-test",GITHUB_WEBHOOK_SECRET:"github-fixture-secret",
     GITHUB_APP_PRIVATE_KEY:"-----BEGIN PRIVATE KEY-----\n"+btoa(String.fromCharCode(...pkcs8))+"\n-----END PRIVATE KEY-----",
   });
@@ -390,8 +391,11 @@ test("GitHub App proves installation ownership and deduplicates signed deliverie
     const url=new URL(input);
     if(url.hostname==="endoflife.date")return Response.json({result:{releases:[{name:"16",isEol:true,eolFrom:"2023-09-11"}]}});
     if(url.pathname==="/app/installations/1001")return Response.json({id:1001,target_type:"User",account:{id:77,login:"tester"}});
-    if(url.pathname==="/app/installations/1001/access_tokens")return Response.json({token:"github-fixture-token"});
-    if(url.pathname==="/installation/repositories")return Response.json({repositories:[{id:2001,name:"example",owner:{login:"tester"},default_branch:"main",private:false}]});
+    if(url.pathname==="/app/installations/1001/access_tokens")return Response.json({token:installationAccessToken});
+    if(url.pathname==="/installation/repositories"){
+      assert.equal(new Headers(init?.headers).get("authorization"),"Bearer "+installationAccessToken);
+      return Response.json({repositories:[{id:2001,name:"example",owner:{login:"tester"},default_branch:"main",private:false}]});
+    }
     if(url.pathname.endsWith("/contents/.nvmrc"))return Response.json({type:"file",encoding:"base64",size:4,content:btoa("v16\n")});
     if(url.pathname.includes("/contents/"))return new Response(null,{status:404});
     if(url.pathname.includes("/commit")&&url.pathname.endsWith("/check-runs"))return Response.json({check_runs:[]});

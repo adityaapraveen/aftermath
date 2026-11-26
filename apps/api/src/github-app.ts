@@ -8,7 +8,7 @@ const repoRecord=z.object({
 });
 const installationRecord=z.object({id:z.int().positive(),target_type:z.enum(["User","Organization"]),account:z.object({id:z.int(),login:gitName})});
 const standardHeaders={"User-Agent":"Aftermath",Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"};
-const installationToken=z.object({token:z.string().min(1).max(512)});
+const installationToken=z.object({token:z.string().min(1).max(2048)});
 type Repository={id:number;workspace_id:string;installation_id:number;owner:string;repository:string;default_branch:string;private:number};
 type Activity={id:string;workspace_id:string;repository_id:number;commit_sha:string;base_sha:string;attempts:number};
 
