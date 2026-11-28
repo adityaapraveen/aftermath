@@ -10,6 +10,13 @@ export async function readGraph(db:D1Database,workspace:string){
   return result.results;
 }
 
+export async function countDownstream(db:D1Database,workspace:string,asset:string){
+  // UNION visits each reachable asset once even when the graph contains cycles.
+  return (await db.prepare(`WITH RECURSIVE affected(id) AS (
+    SELECT ?2 UNION SELECT edge.asset_id FROM affected
+    JOIN asset_dependencies edge ON edge.workspace_id=?1 AND edge.depends_on_id=affected.id
+  ) SELECT count(*)-1 AS reachable FROM affected`).bind(workspace,asset).first<number>("reachable"))??0;
+}
 
 export async function graphView(c:AppContext){
   const workspace=c.get("workspaceId");

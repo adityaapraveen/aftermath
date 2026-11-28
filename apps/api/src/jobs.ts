@@ -1,5 +1,4 @@
-import {trace} from "../../../packages/contracts/dependency-paths.ts";
-import {readGraph} from "./dependency-graph.ts";
+import {countDownstream} from "./dependency-graph.ts";
 import {z} from "zod";
 import {claim, detector, observation, report} from "../../../packages/contracts/index.ts";
 import {asTarget, defaultDetector, eligibleAsset, proofAge, type StoredAsset} from "./assets.ts";
@@ -158,10 +157,11 @@ export async function submit(c: AppContext) {
     WHERE ${leasePredicate} AND ${liveRunner}
   `).bind(status,nextAttempt,status === "QUEUED" ? null : now,nonce,digest,value.error ?? null,...leaseArgs(runner,job,hash,now))];
   if (success) {
+    const evidence=JSON.stringify(success);
     statements.push(DB.prepare(`
       INSERT INTO scan_results (workspace_id,job_id,detector,observed_at,observation)
       SELECT workspace_id,id,?,?,? FROM scan_jobs WHERE workspace_id=? AND id=? AND commit_nonce=?
-    `).bind(value.detector,Date.parse(value.observedAt),JSON.stringify(success),workspace,job,nonce));
+    `).bind(value.detector,Date.parse(value.observedAt),evidence,workspace,job,nonce));
     let previous;
     if (value.detector === "dns") {
       const stored = await DB.prepare(`SELECT r.observation FROM scan_results r JOIN scan_jobs j
@@ -170,8 +170,8 @@ export async function submit(c: AppContext) {
       if (stored) previous = observation.safeParse(JSON.parse(stored.observation)).data;
     }
     const evaluation=evaluate(value,Date.parse(value.observedAt),previous);
-    const impacted=evaluation.signals.length ? trace(await readGraph(DB,workspace),row.asset_id,"downstream").length : 0;
-    statements.push(...await findingStatements(DB,workspace,job,row.asset_id,nonce,value,success,now,row.criticality,evaluation,impacted,row.mitigated===1));
+    const impacted=evaluation.signals.length ? await countDownstream(DB,workspace,row.asset_id) : 0;
+    statements.push(...await findingStatements(DB,workspace,job,row.asset_id,nonce,value,evidence,now,row.criticality,evaluation,impacted,row.mitigated===1));
   }
   const committed = await DB.batch(statements);
   if (!changed(committed[0])) {

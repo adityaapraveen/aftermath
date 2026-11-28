@@ -20,6 +20,7 @@ assert.equal(origin.protocol,"https:");
 assert.equal(origin.href,origin.origin+"/");
 assert.ok(database);
 const idPattern=/^[a-f0-9-]{36}$/;
+const identifier=/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/g;
 const user=randomUUID();
 const marker="aftermath-benchmark-"+user.slice(0,8);
 const cookie=randomBytes(32).toString("hex");
@@ -46,10 +47,9 @@ function readTrace(payload){
     try{return [JSON.parse(message)];}catch{return [];}
   }).find(message=>message.event==="job_result");
   traces.push({
-    path:new URL(request.url).pathname.replace(idPattern,""),
+    route:request.method+" "+new URL(request.url).pathname.replace(identifier,":id"),
     cpu:payload.cpuTime,wall:payload.wallTime,outcome:payload.outcome,timestamp:payload.eventTimestamp,
-    reads:result?.d1BatchRowsRead,writes:result?.d1BatchRowsWritten,
-    status:payload.event?.response?.status,method:request.method,
+    reads:result?.d1BatchRowsRead,writes:result?.d1BatchRowsWritten,detector:result?.detector,
   });
 }
 
@@ -88,7 +88,7 @@ async function api(path,{method="GET",data,status=200,lease,key,useRunner=false,
     method,headers,body:data?JSON.stringify(data):undefined,redirect:"error",signal:AbortSignal.timeout(12000),
   });
   if(measure){
-    const label=method+" "+path.replace(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/g,":id");
+    const label=method+" "+path.replace(identifier,":id");
     const entry=requested.get(label)??[];
     entry.push(performance.now()-time);
     requested.set(label,entry);
@@ -156,12 +156,16 @@ try{
   for(const worker of workers)if(worker.status==="rejected")throw worker.reason;
   const retained=traces.filter(trace=>typeof trace.timestamp==="number"&&trace.timestamp>=measuredStart&&trace.timestamp<=measuredEnd);
   const results=retained.filter(trace=>typeof trace.reads==="number");
+  const byRoute=Map.groupBy(retained,row=>row.route);
+  const byDetector=Map.groupBy(results,row=>row.detector);
   console.log(JSON.stringify({
     start:new Date(measuredStart).toISOString(),end:new Date(measuredEnd).toISOString(),
     responseStatuses:Object.fromEntries(counts),
     edgeMs:Object.fromEntries([...requested].map(([route,values])=>[route,distribution(values)])),
     workerCPUms:distribution(retained.map(r=>r.cpu).filter(Number.isFinite)),
     workerResultCPUms:distribution(results.map(r=>r.cpu).filter(Number.isFinite)),
+    workerCPUByRouteMs:Object.fromEntries([...byRoute].map(([route,rows])=>[route,distribution(rows.map(row=>row.cpu).filter(Number.isFinite))])),
+    resultCPUByDetectorMs:Object.fromEntries([...byDetector].map(([detector,rows])=>[detector,distribution(rows.map(row=>row.cpu).filter(Number.isFinite))])),
     cpuOver10ms:retained.filter(r=>r.cpu>10).length,
     workerOutcomes:retained.reduce((out,r)=>({...out,[r.outcome]:(out[r.outcome]??0)+1}),{}),
     commitBatches:{count:results.length,rowsRead:results.reduce((a,b)=>a+b.reads,0),rowsWritten:results.reduce((a,b)=>a+b.writes,0)},

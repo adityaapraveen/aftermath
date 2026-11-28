@@ -123,7 +123,7 @@ export function validateReport(value: Report, now: number) {
   }
 }
 
-export async function findingStatements(db: D1Database, workspace: string, job: string, asset: string, nonce: string, value: Report, evidence: Observation, now: number, criticality: Criticality, {signals,checked}:ReturnType<typeof evaluate>, impacted: number, mitigated: boolean) {
+export async function findingStatements(db: D1Database, workspace: string, job: string, asset: string, nonce: string, value: Report, evidence: string, now: number, criticality: Criticality, {signals,checked}:ReturnType<typeof evaluate>, impacted: number, mitigated: boolean) {
   const seenAt = Date.parse(value.observedAt);
   const statements = await Promise.all(signals.map(async signal => {
     const risk = scoreFinding(signal,seenAt,criticality,impacted,mitigated);
@@ -140,7 +140,7 @@ export async function findingStatements(db: D1Database, workspace: string, job: 
       last_seen_at=max(findings.last_seen_at,excluded.last_seen_at), score=excluded.score, score_version=excluded.score_version, score_detail=excluded.score_detail
   `).bind(await sha256([workspace,asset,value.detector,signal.issue].join("\n")),workspace,asset,value.detector,signal.issue,
     signal.title,signal.category,signal.severity,signal.confidence,signal.event,signal.impact,signal.source,signal.remediation,
-    JSON.stringify(evidence),now,seenAt,seenAt,risk.score,risk.version,JSON.stringify(risk.detail),workspace,job,nonce);
+    evidence,now,seenAt,seenAt,risk.score,risk.version,JSON.stringify(risk.detail),workspace,job,nonce);
   }));
   const active = new Set(signals.map(signal=>signal.issue));
   const resolved = checked.filter(issue=>!active.has(issue));
