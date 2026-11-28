@@ -7,6 +7,7 @@ export function detectorFor(target: Report["target"]): Detector {
     case "domain": return "tls";
     case "software": return "lifecycle";
     case "dependency": return "dependencies";
+    case "api_lifecycle": return "api";
     default: return target.kind;
   }
 }
@@ -56,11 +57,12 @@ export function evaluateNew(report: Report, evidence: Observation, previous?: Ob
       signal("Resolvers return different name servers","medium","medium","Delegation may be changing or inconsistent across networks.","Compare the registrar delegation and the authoritative zone."));
   }
   if (evidence.kind === "dependency" && report.target.kind === "dependency") {
-    const {package: name, version} = report.target;
+    const {package: name, version, relationship} = report.target;
     const advisory = evidence.advisories[0];
     issue("dependency_advisory",!evidence.truncated,!!advisory,{
       title:`Published advisory for ${name} ${version}`,category:"misconfiguration",severity:"high",confidence:"high",event:null,
-      impact:"The registered version matches a published advisory. Exposure depends on how the dependency is used.",
+      impact:relationship?`This ${relationship} dependency matches a published advisory. Exposure depends on how it is used.`:
+        "The registered version matches a published advisory. Exposure depends on how the dependency is used.",
       source:"https://osv.dev/vulnerability/"+encodeURIComponent(advisory??""),
       remediation:evidence.upstream?.upgradeVersion?"Consult the advisory for fixed versions. The registry defaults to "+evidence.upstream.upgradeVersion+". Confirm it includes a fix and retest before upgrading.":"Consult the advisory for fixed versions, update the pin and retest the affected service.",
     });
@@ -129,6 +131,17 @@ export function evaluateNew(report: Report, evidence: Observation, previous?: Ob
       confidence:"medium",event:expiry,impact:"Clients may lose access if this credential remains active past its registered rotation date.",
       source:"https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html",
       remediation:"Rotate the credential securely and update the recorded expiry after verifying consumer access.",
+    });
+  }
+  if(evidence.kind==="api_lifecycle"&&report.target.kind==="api_lifecycle"){
+    const {provider,version,source,verifiedOn}=report.target;
+    const sunset=Date.parse(evidence.sunsetAt);
+    const remaining=(sunset-Date.parse(report.observedAt))/86_400_000;
+    issue("api_registered_sunset",true,remaining<=90,{
+      title:provider+" "+version+(remaining<=0?" sunset has passed":" sunsets soon"),
+      category:"scheduled_event",severity:remaining<=0?"high":"medium",confidence:"medium",event:sunset,source,
+      impact:"The published schedule was verified on "+verifiedOn+". Consumers can lose access when the provider retires this version.",
+      remediation:"Reconfirm the provider's current schedule and migrate consumers to a supported version.",
     });
   }
   return {signals,checked};

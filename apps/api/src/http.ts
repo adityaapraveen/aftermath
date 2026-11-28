@@ -5,6 +5,7 @@ import type {ZodType} from "zod";
 export type Bindings = {
   DB: D1Database;
   LIMITER?: {limit(input: {key: string}): Promise<{success: boolean}>};
+  AUTH_LIMITER?: Bindings["LIMITER"];
   PUBLIC_ORIGIN?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
@@ -12,6 +13,9 @@ export type Bindings = {
   GITHUB_APP_PRIVATE_KEY?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_WEBHOOK_SECRET?: string;
+  SIGNUP_GITHUB_IDS?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
   NOTIFICATION_KEY?: string;
   NOTIFICATION_WEBHOOK_ORIGIN?: string;
 };
@@ -75,8 +79,8 @@ function loopback(url: URL): boolean {
   return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
 }
 
-export async function rate(c: AppContext, key: string) {
-  const result = await c.env.LIMITER?.limit({key});
+export async function rate(c: AppContext, key: string, limiter=c.env.LIMITER) {
+  const result = await limiter?.limit({key});
   if (result && !result.success) {
     c.header("Retry-After", "60");
     fail(429, "request_budget", "Request budget exceeded. Try again in a minute.");
@@ -87,13 +91,13 @@ export function rejectCrossOrigin(c: AppContext) {
   if (c.req.header("origin") !== origin(c)) fail(403, "origin_mismatch", "Mutation requires a same-origin browser request.");
 }
 
-export async function rawBody(c: AppContext, limit = 8192): Promise<string> {
-  if (c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-    fail(415, "content_type", "Use application/json.");
+export async function rawBody(c: AppContext, limit = 8192, contentType="application/json"): Promise<string> {
+  if (c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase() !== contentType) {
+    fail(415, "content_type", "Use "+contentType+".");
   }
   if (Number(c.req.header("content-length")) > limit) fail(413, "body_limit", "Request body is too large.");
   const reader = c.req.raw.body?.getReader();
-  if (!reader) fail(400, "missing_body", "A JSON request body is required.");
+  if (!reader) fail(400, "missing_body", "A request body is required.");
   let count = 0;
   let text = "";
   const decoder = new TextDecoder("utf-8", {fatal: true});

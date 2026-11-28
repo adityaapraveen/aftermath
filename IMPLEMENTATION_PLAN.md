@@ -18,9 +18,11 @@
 - [x] Publish and independently verify the [signed v0.1.0 CLI prerelease](https://github.com/adityaapraveen/aftermath/releases/tag/v0.1.0). Verified the detached signature and all six checksums, then ran the Linux AMD64 binary.
 - [ ] Measure sustained Worker CPU and D1 load against the free-plan budget. A small production smoke sample is recorded in [Benchmarks](BENCHMARKS.md).
 
-## Remaining specification coverage
+## Completion work
 
-- Add support for more lockfile formats and distinguish direct from transitive packages in findings.
-- Extend GitHub App discovery beyond runtime lifecycle files and personal-account installations. Support dependency and cron reviews and organization installations with a verified admin authorization flow.
-- Expose cross-job resource groups in hosted workspaces. Add credential import and a curated API lifecycle registry.
-- Add source-mapped SARIF, OpenTelemetry export, self-service retention settings and stronger abuse controls if required for public registration.
+- [x] Resolve npm package-lock and shrinkwrap v1–v3, pnpm v9 and Go dependencies with direct/transitive metadata where the manifests establish it.
+- [x] Review runtime pins, exact dependency advisory matches and GitHub Actions schedule risks on pushes and PRs. Fixture tests cover added risks and redact public check output.
+- [x] Verify GitHub organization ownership through an authenticated, single-use OAuth flow. A real organization deployment requires an authorized organization installation.
+- [x] Add hosted resource-group overlap previews, metadata-only credential import and curated API sunset assets.
+- [x] Add source-mapped SARIF, optional OTLP trace export, owner-controlled retention and configurable registration safeguards.
+- [ ] Publish and independently verify the updated signed CLI release.

@@ -84,6 +84,7 @@ export async function claimJob(c: AppContext) {
           AND ${eligibleAsset}
           AND instr(','||?||',',','||${effectiveDetector}||',')>0
           AND (? OR a.product<>'@cron' OR (json_extract(a.scanner_config,'$.maxRuntimeMinutes','$.completionDeadlineMinutes','$.minIntervalMinutes','$.windowDays')='[null,null,null,null]'))
+          AND (? OR a.product<>'@api-lifecycle')
           AND NOT EXISTS (SELECT 1 FROM scan_jobs active WHERE active.workspace_id=j.workspace_id
             AND active.asset_id=j.asset_id AND active.status='RUNNING' AND active.lease_until>?)
         ORDER BY j.created_at,j.id LIMIT 1
@@ -91,7 +92,8 @@ export async function claimJob(c: AppContext) {
       AND (SELECT count(*) FROM scan_jobs WHERE workspace_id=? AND status='RUNNING' AND lease_until>?)<2
       AND ${liveRunner}
       RETURNING id,asset_id,detector
-    `).bind(runnerId,leaseHash,now+leaseDuration,workspace,maxAttempts,now,now,now-proofAge,capabilities,Number(declared.includes("cron-policy")),now,workspace,now,workspace,runnerId,now),
+    `).bind(runnerId,leaseHash,now+leaseDuration,workspace,maxAttempts,now,now,now-proofAge,capabilities,Number(declared.includes("cron-policy")),
+      Number(declared.includes("api-lifecycle")),now,workspace,now,workspace,runnerId,now),
   ]);
   const leased = results[2].results[0];
   if (!leased) return c.body(null, 204);

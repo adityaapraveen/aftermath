@@ -1,11 +1,19 @@
 import {createHash} from "node:crypto";
-import {mkdtempSync,rmSync} from "node:fs";
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join,resolve} from "node:path";
 import {spawn,spawnSync} from "node:child_process";
 
 const persist = mkdtempSync(join(tmpdir(),"aftermath-browser-"));
-const config = "apps/api/wrangler.jsonc";
+const config = join(persist,"wrangler.json");
+const source = JSON.parse(readFileSync("apps/api/wrangler.jsonc","utf8"));
+writeFileSync(config,JSON.stringify({...source,
+  main:resolve("apps/api/src/index.ts"),
+  assets:{...source.assets,directory:resolve("apps/web/dist")},
+  d1_databases:source.d1_databases.map((binding:object)=>({...binding,migrations_dir:resolve("migrations")})),
+  // All browser contexts share the loopback IP and this fixture Worker.
+  ratelimits:[{name:"LIMITER",namespace_id:"3401",simple:{limit:500,period:60}}],
+}));
 const wrangler = "node_modules/.bin/wrangler";
 const port = process.env.AFTERMATH_FIXTURE_PORT ?? "8795";
 const flags = ["--config",config,"--persist-to",persist];

@@ -28,5 +28,8 @@ export const config = {
       {key:"Referrer-Policy", value:"strict-origin-when-cross-origin"},
       {key:"Permissions-Policy", value:"camera=(), microphone=(), geolocation=()"},
     ],
+  },{
+    source:"/api/v1/auth/github",
+    headers:[{key:"Content-Security-Policy",value:"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'"}],
   }],
 };

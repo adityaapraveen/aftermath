@@ -1,4 +1,5 @@
 import {z} from "zod";
+import {discoverRepository,packageKey,runtimeLimit,scheduleKey,scheduleRisk} from "./repository-discovery.ts";
 import {body, changed, decodeJSON, fail, parse, randomToken, rawBody, sha256, type AppContext, type Bindings, type Fetcher} from "./http.ts";
 
 const gitName=z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(name=>name!=="."&&name!=="..");
@@ -6,7 +7,7 @@ const sha=z.string().regex(/^[a-f0-9]{40}$/);
 const repoRecord=z.object({
   id:z.int().positive(),name:gitName,owner:z.object({login:gitName}),default_branch:z.string().min(1).max(200),private:z.boolean(),
 });
-const installationRecord=z.object({id:z.int().positive(),target_type:z.enum(["User","Organization"]),account:z.object({id:z.int(),login:gitName})});
+const installationRecord=z.object({id:z.int().positive(),target_type:z.enum(["User","Organization"]),account:z.object({id:z.int(),login:gitName}),suspended_at:z.string().nullable().optional()});
 const standardHeaders={"User-Agent":"Aftermath",Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"};
 const installationToken=z.object({token:z.string().min(1).max(2048)});
 type Repository={id:number;workspace_id:string;installation_id:number;owner:string;repository:string;default_branch:string;private:number};
@@ -58,14 +59,35 @@ export async function linkInstallation(c:AppContext,fetcher:Fetcher){
   const {installationId}=await body(c,z.strictObject({installationId:z.int().positive()}));
   const installation=parse(installationRecord,await github(fetcher,`/app/installations/${installationId}`,await jwt(c.env)));
   const actor=await c.env.DB.prepare("SELECT github_id FROM users WHERE id=?").bind(c.get("user").id).first<string>("github_id");
-  if (installation.id!==installationId||installation.target_type!=="User"||String(installation.account.id)!==actor)
+  if (installation.id!==installationId||installation.target_type!=="User"||String(installation.account.id)!==actor||installation.suspended_at)
     fail(403,"installation_owner","Link a personal GitHub App installation you own.");
-  const workspace=c.get("workspaceId");
-  const row=await c.env.DB.prepare(`INSERT INTO github_installations (id,workspace_id,account)
-    SELECT ?,?,? WHERE (SELECT count(*) FROM github_installations WHERE workspace_id=?)<3 ON CONFLICT(id) DO NOTHING RETURNING id`)
-    .bind(installation.id,workspace,installation.account.login,workspace).first();
-  if(!row) fail(409,"installation_conflict","The installation is already linked or the workspace limit was reached.");
-  return c.json(row,201);
+  return c.json(await persistInstallation(c.env.DB,c.get("workspaceId"),c.get("user").id,installation),201);
+}
+
+async function persistInstallation(DB:D1Database,workspace:string,actor:string,installation:z.infer<typeof installationRecord>){
+  const row=await DB.prepare(`INSERT INTO github_installations (id,workspace_id,account)
+    SELECT ?1,?2,?3 WHERE (SELECT count(*) FROM github_installations WHERE workspace_id=?2)<3
+    AND EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id=?2 AND user_id=?4 AND role='owner')
+    ON CONFLICT(id) DO NOTHING RETURNING id`)
+    .bind(installation.id,workspace,installation.account.login,actor).first();
+  if(!row) fail(409,"installation_conflict","The installation could not be linked. Check workspace ownership and installation limits.");
+  return row;
+}
+
+export async function organizationInstallation(env:Bindings,fetcher:Fetcher,id:number){
+  const installation=parse(installationRecord,await github(fetcher,`/app/installations/${id}`,await jwt(env),undefined,true));
+  if(installation.id!==id||installation.target_type!=="Organization"||installation.suspended_at)
+    fail(400,"organization_installation","Choose a GitHub organization installation.");
+  return installation;
+}
+
+export async function linkOrganizationInstallation(env:Bindings,fetcher:Fetcher,link:{installationId:number;workspace:string;actor:string},login:{id:number;token:string}){
+  const installation=await organizationInstallation(env,fetcher,link.installationId);
+  const membership=z.object({state:z.literal("active"),role:z.literal("admin"),organization:z.object({id:z.int()}),user:z.object({id:z.int()})})
+    .safeParse(await github(fetcher,"/user/memberships/orgs/"+installation.account.login,login.token,undefined,true));
+  if(!membership.success||membership.data.organization.id!==installation.account.id||membership.data.user.id!==login.id)
+    fail(403,"organization_admin","Sign in as an active owner of the organization to link this installation.");
+  return persistInstallation(env.DB,link.workspace,link.actor,installation);
 }
 
 export async function githubSettings(c:AppContext){
@@ -177,28 +199,61 @@ export async function githubWebhook(c:AppContext) {
 }
 
 type Pin={slug:string;version:string};
-async function discoverPin(fetcher:Fetcher,token:string,path:string,commit:string):Promise<Pin[]>{
-  const pins:Pin[]=[];
-  for(const file of [".nvmrc","go.mod","Dockerfile"]){
-    const raw=await github(fetcher,path+"/contents/"+file+"?ref="+commit,token,undefined,true);
-    const metadata=z.object({type:z.literal("file"),encoding:z.literal("base64"),size:z.int().max(65_536),content:z.string().max(92_000)}).safeParse(raw);
-    if(!metadata.success)continue;
-    const fileText=new TextDecoder().decode(bytes(metadata.data.content.replace(/\s/g,"")));
-    let match:RegExpMatchArray|null;
-    if(file===".nvmrc"){
-      match=fileText.trim().match(/^v?(\d+(?:\.\d+){0,2})$/);
-      if(match)pins.push({slug:"nodejs",version:match[1]});
-    }else if(file==="go.mod"){
-      match=fileText.match(/^go\s+(\d+\.\d+(?:\.\d+)?)\s*$/m);
-      if(match)pins.push({slug:"go",version:match[1]});
-    }else{
-      for(const match of fileText.matchAll(/^FROM\s+(node|python|golang):([0-9]+(?:\.[0-9]+){0,2})(?:[-\s@]|$)/gmi)){
-        pins.push({slug:({node:"nodejs",python:"python",golang:"go"} as Record<string,string>)[match[1].toLowerCase()],version:match[2]});
-        if(pins.length>=8)break;
-      }
-    }
+const listEntries=z.array(z.object({name:z.string().min(1).max(255),type:z.string()})).max(1000);
+const fileContent=z.object({type:z.literal("file"),encoding:z.literal("base64"),size:z.int().min(0).max(262_144),content:z.string().max(370_000)});
+async function snapshot(fetcher:Fetcher,token:string,path:string,commit:string){
+  const endpoint=path+"/contents";
+  const suffix="?ref="+commit;
+  const root=parse(listEntries,await github(fetcher,endpoint+suffix,token));
+  const files=new Set(root.filter(entry=>entry.type==="file").map(entry=>entry.name));
+  const list=root.some(entry=>entry.name===".github"&&entry.type==="dir")?
+    await github(fetcher,endpoint+"/.github/workflows"+suffix,token,undefined,true):null;
+  const workflows=list===null?[]:parse(listEntries,list).filter(entry=>entry.type==="file").map(entry=>entry.name);
+  return discoverRepository(files,workflows,async file=>{
+    const resource=file.split("/").map(encodeURIComponent).join("/");
+    const raw=await github(fetcher,endpoint+"/"+resource+suffix,token,undefined,true);
+    const parsed=fileContent.safeParse(raw);
+    if(!parsed.success)return null;
+    try{
+      const decoded=bytes(parsed.data.content.replace(/\s/g,""));
+      return decoded.length===parsed.data.size?new TextDecoder("utf-8",{fatal:true}).decode(decoded):null;
+    }catch{return null;}
+  });
+}
+
+const advisoryList=z.array(z.object({ghsa_id:z.string().regex(/^GHSA-[A-Za-z0-9-]{10,40}$/),
+  severity:z.enum(["unknown","low","medium","high","critical"])})).max(3);
+const dependencyReviewLimit=8;
+
+async function reviewRepository(fetcher:Fetcher,token:string,path:string,head:string,base:string,now:number){
+  const current=await snapshot(fetcher,token,path,head);
+  const previous=base?await snapshot(fetcher,token,path,base):null;
+  const oldPins=new Set(previous?.runtimes.map(pin=>pin.slug+":"+pin.version));
+  const changed=current.runtimes.filter(pin=>!oldPins.has(pin.slug+":"+pin.version));
+  const reviewedRuntimes=changed.slice(0,runtimeLimit);
+  const risks=(await Promise.all(reviewedRuntimes.map(pin=>supportRisk(fetcher,pin,now)))).filter(Boolean);
+  const oldDependencies=new Set(previous?.packages.map(packageKey));
+  const packages=current.packages.filter(pkg=>!oldDependencies.has(packageKey(pkg))).sort((left,right)=>{
+    const direct=Number(right.relationship==="direct")-Number(left.relationship==="direct");
+    return direct||packageKey(left).localeCompare(packageKey(right),"en");
+  });
+  const selected=packages.slice(0,dependencyReviewLimit);
+  const dependencyRisks=[];
+  let advisoryLimited=false;
+  for(let i=0;i<selected.length;i+=4){
+    const matches=await Promise.all(selected.slice(i,i+4).map(async pkg=>{
+      const query=new URLSearchParams({ecosystem:pkg.ecosystem,affects:pkg.name+"@"+pkg.version,is_withdrawn:"false",per_page:"3"});
+      const advisories=parse(advisoryList,await github(fetcher,"/advisories?"+query,token));
+      if(advisories.length===3)advisoryLimited=true;
+      return advisories.length?{...pkg,advisories:advisories.map(({ghsa_id,severity})=>({id:ghsa_id,severity,source:"https://github.com/advisories/"+ghsa_id}))}:null;
+    }));
+    dependencyRisks.push(...matches.filter(value=>value!==null));
   }
-  return pins;
+  const oldSchedules=new Set(previous?.schedules.map(scheduleKey));
+  const schedules=current.schedules.filter(item=>!oldSchedules.has(scheduleKey(item)));
+  const scheduleRisks=schedules.map(item=>scheduleRisk(item,now)).filter(value=>value!==null);
+  return {checked:reviewedRuntimes.length,risks,dependenciesChecked:selected.length,dependencyRisks,schedulesChecked:schedules.length,scheduleRisks,
+    limited:current.limited||Boolean(previous?.limited)||advisoryLimited||changed.length>reviewedRuntimes.length||packages.length>selected.length};
 }
 
 async function supportRisk(fetcher:Fetcher,pin:Pin,now:number){
@@ -228,20 +283,19 @@ export async function runGitHub(env:Bindings,fetcher:Fetcher,now=Date.now()){
     if(!repo)throw new Error("Repository access was revoked");
     const token=await getInstallationToken(env,fetcher,repo.installation_id,repo.id);
     const path=`/repos/${repo.owner}/${repo.repository}`;
-    const [pins,previous]=await Promise.all([discoverPin(fetcher,token,path,next.commit_sha),next.base_sha?discoverPin(fetcher,token,path,next.base_sha):[]]);
-    const unique=new Map(pins.map(pin=>[pin.slug+":"+pin.version,pin]));
-    const changed=[...unique.values()].filter(pin=>!previous.some(before=>pin.slug===before.slug&&pin.version===before.version));
-    const risks=(await Promise.all(changed.map(pin=>supportRisk(fetcher,pin,now)))).filter(Boolean);
+    const review=await reviewRepository(fetcher,token,path,next.commit_sha,next.base_sha,now);
+    const riskCount=review.risks.length+review.dependencyRisks.length+review.scheduleRisks.length;
     const existing=parse(z.object({check_runs:z.array(z.object({external_id:z.string().nullable()}))}),await github(fetcher,path+`/commits/${next.commit_sha}/check-runs?check_name=Aftermath&filter=all&per_page=100`,token));
     if(!existing.check_runs.some(run=>run.external_id===next.id)){
       await github(fetcher,path+"/check-runs",token,{name:"Aftermath",head_sha:next.commit_sha,status:"completed",external_id:next.id,
-        conclusion:!repo.private||risks.length?"neutral":"success",...(env.PUBLIC_ORIGIN?{details_url:env.PUBLIC_ORIGIN+"/app/settings"}:{}),
-        output:{title:"Runtime lifecycle review",summary:repo.private?`${risks.length} support risks matched reviewed runtime pins. Open Aftermath for evidence.`:
+        conclusion:!repo.private||riskCount||review.limited?"neutral":"success",...(env.PUBLIC_ORIGIN?{details_url:env.PUBLIC_ORIGIN+"/app/settings"}:{}),
+        output:{title:"Repository reliability review",summary:repo.private?`${riskCount} risks matched reviewed runtime pins, dependencies or schedules.${review.limited?" Review coverage was limited.":""} Open Aftermath for evidence.`:
           "Review completed. Sign in to the authorized Aftermath workspace for details."}});
     }
     await DB.prepare("UPDATE github_activity SET state='completed',lease=NULL,summary=? WHERE id=? AND lease=?")
-      .bind(JSON.stringify({checked:changed.length,risks}),next.id,lease).run();
-  }catch{
+      .bind(JSON.stringify(review),next.id,lease).run();
+  }catch(error){
+    console.warn(JSON.stringify({event:"github_review_retry",reviewId:next.id,attempt:next.attempts,error:error instanceof Error?error.name:"UnknownError"}));
     await DB.prepare("UPDATE github_activity SET state=?,lease=NULL,available_at=? WHERE id=? AND lease=?")
       .bind(next.attempts>=3?"failed":"queued",now+(2**next.attempts)*60_000,next.id,lease).run();
   }

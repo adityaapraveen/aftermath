@@ -1,7 +1,8 @@
 export type Workspace = {id: string; name: string; role: "owner" | "member"};
 export type Asset = {
-  id: string; name: string; kind: "domain" | "software" | "dependency" | "cron" | "api" | "credential"; product: string; target: string;
+  id: string; name: string; kind: "domain" | "software" | "dependency" | "cron" | "api" | "api_lifecycle" | "credential"; product: string; target: string;
   proof: string | null; proof_expires_at: number | null; verified_at: number | null; criticality: "low"|"standard"|"critical"; mitigated:number; expires_on:string|null;
+  resource_group:string|null;
 };
 export type Scan = {
   id: string; asset_id: string; asset_name: string; status: string; attempts: number;

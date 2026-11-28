@@ -1,5 +1,6 @@
 import {z} from "zod";
-import {apiContract, credential, dependency, hostname, products, release, schedule, target, type Target} from "../../../packages/contracts/index.ts";
+import {apiContract, apiLifecycle, credential, dependency, hostname, products, release, schedule, target, type Target} from "../../../packages/contracts/index.ts";
+import {apiLifecycleRegistry} from "./api-lifecycle.ts";
 import {dnsTypes, type Detector} from "../../../packages/contracts/detectors.ts";
 import {type AppContext, type Fetcher, body, changed, day, fail, parse, randomToken, rate} from "./http.ts";
 
@@ -7,12 +8,15 @@ export const proofAge = 30 * day;
 const draftAge = day;
 const localSuffix = /\.(?:localhost|local|internal|invalid|onion|test|home\.arpa)$/;
 export const name = z.string().trim().min(1).max(80);
-const assetInput = z.discriminatedUnion("kind", [
+export const resourceGroup=z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_. -]{0,79}$/);
+const assetInput = z.union([
   z.strictObject({kind: z.literal("domain"), name, host: z.string().max(254), expected:z.array(z.enum(dnsTypes)).max(8).optional()}),
   z.strictObject({kind: z.literal("software"), name, product: z.enum(products), version: release}),
   dependency.extend({name}),
-  schedule.extend({name}),
+  schedule.extend({name,resourceGroup:resourceGroup.optional()}),
   apiContract.extend({name}),
+  apiLifecycle.extend({name}),
+  z.strictObject({kind:z.literal("api_lifecycle"),name,registryId:z.string().min(1).max(80)}),
   credential.extend({name}),
 ]);
 
@@ -33,6 +37,7 @@ export function defaultDetector(asset: StoredAsset): Detector {
   switch (asset.product) {
     case "@cron": return "cron";
     case "@api": return "api";
+    case "@api-lifecycle": return "api";
     case "@credential": return "credential";
     case "@npm":
     case "@Go": return "dependencies";
@@ -59,6 +64,8 @@ export async function registerAsset(c: AppContext) {
   let product: string;
   let configuration: string | null = null;
   let authorization: string | null = null;
+  let group:string|null=null;
+  let legacyCronTarget:string|null=null;
   const storageKind = profile.kind === "domain" ? "domain" : "software";
   switch (profile.kind) {
     case "domain":
@@ -88,12 +95,22 @@ export async function registerAsset(c: AppContext) {
       configuration=JSON.stringify(profile);
       break;
     }
+    case "api_lifecycle": {
+      const entry="registryId" in profile?apiLifecycleRegistry.find(item=>item.key===profile.registryId):profile;
+      if(!entry) fail(404,"lifecycle_source","The selected registry entry is unavailable.");
+      if(Date.parse(entry.verifiedOn)>now) fail(400,"lifecycle_verified","Use a verification date on or before today.");
+      const {provider,version,sunsetDate,verifiedOn,source}=entry;
+      value=provider+" / "+version;
+      product="@api-lifecycle";
+      configuration=JSON.stringify({kind:"api_lifecycle",provider,version,sunsetDate,verifiedOn,source});
+      break;
+    }
     case "credential":
       value=profile.label;
       product="@credential";
       configuration=JSON.stringify(profile);
       break;
-    case "cron":
+    case "cron": {
       if (profile.timezone === "Local" || profile.expression.split(/\s+/).length !== 5) {
         fail(400,"schedule_input","Use five cron fields and an explicit IANA timezone.");
       }
@@ -102,20 +119,26 @@ export async function registerAsset(c: AppContext) {
       }
       try { new Intl.DateTimeFormat("en", {timeZone: profile.timezone}); }
       catch { fail(400,"timezone","Choose a recognized IANA timezone."); }
-      value = profile.timezone + " " + profile.expression;
+      legacyCronTarget=profile.timezone+" "+profile.expression;
+      value=legacyCronTarget+" / "+label;
       product = "@cron";
-      configuration = JSON.stringify(profile);
+      const {resourceGroup:assignedGroup,...config}=profile;
+      group=assignedGroup??null;
+      configuration=JSON.stringify(config);
       break;
+    }
   }
   const proof = storageKind === "domain" ? "aftermath=" + randomToken() : null;
   const inserted = await c.env.DB.prepare(`
-    INSERT INTO assets (id,workspace_id,name,kind,target,product,proof,proof_expires_at,verified_at,created_at,scanner_config,authorization_asset_id)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM assets WHERE workspace_id=?) < 50
+    INSERT INTO assets (id,workspace_id,name,kind,target,product,proof,proof_expires_at,verified_at,created_at,scanner_config,authorization_asset_id,resource_group)
+    SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13 WHERE (SELECT count(*) FROM assets WHERE workspace_id=?2) < 50
+      AND (?14 IS NULL OR NOT EXISTS (SELECT 1 FROM assets WHERE workspace_id=?2 AND kind='software' AND product='@cron' AND target=?14 AND name=?3))
     ON CONFLICT(workspace_id,kind,product,target) DO NOTHING
-  `).bind(id,workspace,label,storageKind,value,product,proof,proof ? now + draftAge : null,proof ? null : now,now,configuration,authorization,workspace).run();
+  `).bind(id,workspace,label,storageKind,value,product,proof,proof ? now + draftAge : null,proof ? null : now,now,configuration,authorization,group,legacyCronTarget).run();
   if (!changed(inserted)) {
-    const existing = await c.env.DB.prepare("SELECT id FROM assets WHERE workspace_id=? AND kind=? AND product=? AND target=?")
-      .bind(workspace,storageKind,product,value).first();
+    const existing = await c.env.DB.prepare(`SELECT id FROM assets WHERE workspace_id=?1 AND kind=?2 AND product=?3 AND
+      (target=?4 OR (target=?5 AND name=?6))`)
+      .bind(workspace,storageKind,product,value,legacyCronTarget,label).first();
     if (existing) fail(409, "asset_exists", "This target already exists in the workspace.");
     fail(429, "asset_budget", "The workspace asset limit has been reached.");
   }

@@ -46,3 +46,13 @@ Query the current D1 Time Travel bookmark with `npx wrangler d1 time-travel info
 docker build -f infrastructure/docker/runner.Dockerfile -t aftermath-runner .
 docker run --rm -e AFTERMATH_API_URL -e AFTERMATH_RUNNER_TOKEN aftermath-runner sync
 ```
+
+## Registration controls
+
+The Worker limits OAuth entry and callback requests to 12 per minute per observed IP and admits up to 100 GitHub identities per database. Set `SIGNUP_GITHUB_IDS` to comma-separated immutable numeric GitHub user IDs to restrict new sign-ups. An empty allowlist closes new registrations. Existing accounts can still sign in.
+
+For an interactive challenge, configure a hostname-bound Cloudflare Turnstile widget. Set `TURNSTILE_SITE_KEY` as a Worker variable and `TURNSTILE_SECRET_KEY` as a Worker secret, then deploy both together. Aftermath verifies the token, action and configured public hostname with Siteverify before creating OAuth state. The widget is optional for private deployments. The Vercel config allows the challenge script and frame on the sign-in route. [Turnstile server-side validation](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/)
+
+## GitHub organization installations
+
+Install the same configured GitHub App on an approved organization repository, then open **Settings → GitHub App**, choose **Organization**, and enter the installation ID. The workspace owner authorizes `read:org` in GitHub OAuth. Aftermath binds the callback to the signed-in workspace owner and the installation identified in the request. It verifies that GitHub reports an active `admin` membership in that exact organization and drops the user token after verification. The organization must permit both apps under its GitHub policy. A private, personal GitHub App that cannot be installed on the organization needs an organization-owned or appropriately registered App before this flow can succeed. [GitHub membership API](https://docs.github.com/en/rest/orgs/members#get-an-organization-membership-for-the-authenticated-user)

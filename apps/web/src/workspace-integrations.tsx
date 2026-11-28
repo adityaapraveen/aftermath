@@ -1,4 +1,5 @@
 import {useState, type FormEvent} from "react";
+import {useSearchParams} from "react-router";
 import {detectorNames, type Detector} from "../../../packages/contracts/detectors.ts";
 import {type Asset, type List, type Workspace, api, stamp} from "./api.ts";
 import {Empty, ErrorNotice, Loading, Status} from "./components.tsx";
@@ -14,6 +15,13 @@ type GitHub={
 };
 type GitHubRepo={id:number;name:string;owner:{login:string}};
 const intervals={60:"Every hour",360:"Every 6 hours",1440:"Daily",10080:"Weekly"};
+const githubOutcomes:Record<string,string>={
+  linked:"Organization installation linked.",cancelled:"Organization authorization was cancelled.",
+  session:"The workspace session changed. Start the link again.",identity:"Authorize the GitHub account you used to sign in to Aftermath.",
+  organization_admin:"Authorize as an active GitHub organization owner.",
+  installation_conflict:"This installation could not be linked. Check workspace ownership and installation limits.",
+  github_unavailable:"GitHub could not verify the organization. Check its OAuth app policy and try again.",
+};
 
 function json(method:string,data?:unknown):RequestInit{
   return {method,body:data===undefined?undefined:JSON.stringify(data)};
@@ -99,20 +107,33 @@ function NotificationsPanel({workspace:{id,role}}:{workspace:Workspace}){
 
 function Connections({workspace:{id,role}}:{workspace:Workspace}){
   const github=useData<GitHub>(id,"github",true);
+  const [search]=useSearchParams();
+  const outcome=search.get("github");
   const link=useAction(id,(installationId:number)=>api(endpoint(id,"github/installations"),json("POST",{installationId})));
+  const linkOrganization=useAction(id,(installationId:number)=>api<{url:string}>("auth/github/organization",json("POST",{installationId,workspace:id})));
   const remove=useAction(id,(installation:number)=>api(endpoint(id,"github/installations/"+installation),json("DELETE")));
   const browse=useAction(id,(number:number)=>api<List<GitHubRepo>>(endpoint(id,`github/installations/${number}/repositories`)));
   const enroll=useAction(id,(input:{installationId:number;repositoryId:number})=>api(endpoint(id,"github/repositories"),json("POST",input)));
   const scan=useAction(id,(repo:number)=>api<{queued:boolean}>(endpoint(id,`github/repositories/${repo}/scan`),json("POST")));
   const [selected,setSelected]=useState(0);
-  return <section className="panel form-panel"><h2>GitHub App</h2><p>Connect an approved repository and review runtime lifecycles on push and pull request.</p>
-    <ErrorNotice error={github.error??link.error??browse.error??enroll.error??remove.error??scan.error}/>
+  const [organization,setOrganization]=useState(false);
+  return <section className="panel form-panel"><h2>GitHub App</h2><p>Review runtime versions, dependencies, and GitHub Actions schedules on push and pull request.</p>
+    <ErrorNotice error={github.error??link.error??linkOrganization.error??browse.error??enroll.error??remove.error??scan.error}/>
+    {outcome&&<p role="status">{githubOutcomes[outcome]??"Organization access could not be verified. Start the link again."}</p>}
     {github.isPending&&<Loading/>}
     {role==="owner"&&github.data?.installUrl&&<>
       <a className="text-link" href={github.data.installUrl} target="_blank" rel="noreferrer">Install the GitHub App</a>
-      <form className="asset-form" onSubmit={event=>{event.preventDefault();link.mutate(Number(new FormData(event.currentTarget).get("installation")));}}>
-        <label>Personal installation ID<input name="installation" type="number" min={1} required/></label>
-        <button className="button primary" disabled={link.isPending}>Link installation</button>
+      <form className="asset-form" onSubmit={event=>{
+        event.preventDefault();
+        const installation=Number(new FormData(event.currentTarget).get("installation"));
+        if(organization) linkOrganization.mutate(installation,{onSuccess:result=>window.location.assign(result.url)});
+        else link.mutate(installation);
+      }}>
+        <label>Installation type<select value={organization?"organization":"personal"} onChange={event=>setOrganization(event.target.value==="organization")}>
+          <option value="personal">Personal account</option><option value="organization">Organization</option>
+        </select></label>
+        <label>{organization?"Organization installation ID":"Personal installation ID"}<input name="installation" type="number" min={1} required/></label>
+        <button className="button primary" disabled={link.isPending||linkOrganization.isPending}>{organization?"Verify organization ownership":"Link installation"}</button>
       </form>
     </>}
     {github.data&&!github.data.installUrl&&<Empty title="GitHub App setup required">Set the GitHub App slug and credentials on the Worker to connect repositories.</Empty>}

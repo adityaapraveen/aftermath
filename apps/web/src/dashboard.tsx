@@ -1,5 +1,6 @@
 import {useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
 import {Activity, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, ExternalLink, GitBranch, Layers3, LogIn, LogOut, Moon, Plus, Radio, ScanLine, Settings2, ShieldCheck, Sun, TriangleAlert} from "lucide-react";
+import {CredentialImport,Retention,ScheduleGroups,type RegistryEntry} from "./workspace-policies.tsx";
 import {useState, type FormEvent} from "react";
 import {Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useOutletContext, useParams, useSearchParams} from "react-router";
 import {detectorNames, type Detector} from "../../../packages/contracts/detectors.ts";
@@ -49,7 +50,8 @@ export function Dashboard({theme,toggleTheme}: {theme:string;toggleTheme:()=>voi
   const list = useQuery({queryKey:workspaceKey,queryFn:()=>api<List<Workspace>>("workspaces"),enabled:!!session.data?.user});
   const [active,setActive] = useState<string|null>(null);
   const [creating,setCreating] = useState(false);
-  const workspace = list.data?.items.find(item=>item.id===active) ?? list.data?.items[0];
+  const returnedWorkspace=location.pathname==="/app/settings"?new URLSearchParams(location.search).get("workspace"):null;
+  const workspace = list.data?.items.find(item=>item.id===(returnedWorkspace??active)) ?? list.data?.items[0];
   const create = useMutation({
     mutationFn:(name:string)=>api<Workspace>("workspaces",{method:"POST",body:JSON.stringify({name})}),
     onSuccess:async item=>{
@@ -279,14 +281,17 @@ function RiskCalendar({start,days,items}: {start:number;days:number;items:Findin
 }
 
 export function Assets() {
-  const {id} = useWorkspace();
+  const workspace=useWorkspace();
+  const {id,role}=workspace;
   const assets = useData<List<Asset>&{proofAge:number}>(id,"assets",true);
+  const registry = useData<List<RegistryEntry>>(id,"api-lifecycle-registry");
   const [form,setForm] = useState(false);
   const [kind,setKind] = useState<Asset["kind"]>("domain");
+  const [registryId,setRegistryId]=useState("");
   const [feedback,setFeedback] = useState("");
   const submit = useAction(id,(input:Record<string,unknown>)=>api(endpoint(id,"assets"),{method:"POST",body:JSON.stringify(input)}));
   const scan = useAction(id,(input:{assetId:string;detector?:Detector})=>api<{id:string}>(endpoint(id,"scans"),{method:"POST",headers:{"Idempotency-Key":crypto.randomUUID()},body:JSON.stringify(input)}));
-  const changeAsset = useAction(id,({assetId,...configuration}:{assetId:string;criticality?:Asset["criticality"];mitigated?:boolean;expiresOn?:string})=>api(endpoint(id,"assets/"+assetId),{method:"PATCH",body:JSON.stringify(configuration)}));
+  const changeAsset = useAction(id,({assetId,...configuration}:{assetId:string;criticality?:Asset["criticality"];mitigated?:boolean;expiresOn?:string;resourceGroup?:string|null})=>api(endpoint(id,"assets/"+assetId),{method:"PATCH",body:JSON.stringify(configuration)}));
   const verify = useAction(id,({assetId,mode}:{assetId:string;mode:string})=>api(endpoint(id,`assets/${assetId}/${mode}`),{method:"POST"}));
 
   function add(event:FormEvent<HTMLFormElement>) {
@@ -299,14 +304,16 @@ export function Assets() {
     switch (kind) {
       case "domain": input={...base,host:text("host"),expected:text("expected").split(/[ ,]+/).filter(Boolean).map(value=>value.toUpperCase())};break;
       case "software": input={...base,product:text("product"),version:text("version")};break;
-      case "dependency": input={...base,ecosystem:text("ecosystem"),package:text("package"),version:text("version")};break;
+      case "dependency": input={...base,ecosystem:text("ecosystem"),package:text("package"),version:text("version"),relationship:text("relationship")||undefined};break;
       case "api": input={...base,host:text("host").trim().toLowerCase(),path:text("path"),expectedStatus:Number(text("expectedStatus")),
         fields:text("fields").split(/[ ,]+/).filter(Boolean).map(value=>{const [name,type]=value.split(":");return {name,type};}),
         sunsetDate:text("sunsetDate")||undefined,source:text("source")||undefined};break;
+      case "api_lifecycle": input=registryId?{...base,registryId}:{...base,provider:text("provider"),version:text("version"),
+        sunsetDate:text("sunsetDate"),source:text("source"),verifiedOn:text("verifiedOn")};break;
       case "credential": input={...base,label:text("label"),expiresOn:text("expiresOn")};break;
       case "cron": input={...base,expression:text("expression"),timezone:text("timezone"),durationMinutes:Number(text("duration")),allowOverlap:data.has("overlap"),
         maxRuntimeMinutes:optionalNumber("maxRuntimeMinutes"),completionDeadlineMinutes:optionalNumber("completionDeadlineMinutes"),
-        minIntervalMinutes:optionalNumber("minIntervalMinutes"),windowDays:optionalNumber("windowDays")};break;
+        minIntervalMinutes:optionalNumber("minIntervalMinutes"),windowDays:optionalNumber("windowDays"),resourceGroup:text("resourceGroup").trim()||undefined};break;
     }
     submit.mutate(input,{onSuccess:()=>{setForm(false);setFeedback("Asset registered.");}});
   }
@@ -316,17 +323,19 @@ export function Assets() {
     </Heading>
     {form && <section className="panel form-panel"><h2>Register an asset</h2>
       <form className="asset-form" onSubmit={add}>
-        <label>Asset type<select value={kind} onChange={event=>setKind(event.target.value as Asset["kind"])}><option value="domain">Domain</option><option value="software">Software</option><option value="dependency">Dependency</option><option value="cron">Cron schedule</option><option value="api">API contract</option><option value="credential">Credential expiry</option></select></label>
+        <label>Asset type<select value={kind} onChange={event=>setKind(event.target.value as Asset["kind"])}><option value="domain">Domain</option><option value="software">Software</option><option value="dependency">Dependency</option><option value="cron">Cron schedule</option><option value="api">API contract</option><option value="api_lifecycle">API lifecycle</option><option value="credential">Credential expiry</option></select></label>
         <label>Asset name<input name="name" placeholder="Checkout service" maxLength={80} required/></label>
         {kind==="domain"&&<><label>Hostname<input name="host" placeholder="checkout.example.com" maxLength={254} required/></label>
           <label>Expected DNS types<input name="expected" placeholder="Optional, e.g. A MX" maxLength={48}/></label></>}
         {kind==="software"&&<><label>Product<select name="product">{products.map(product=><option key={product}>{product}</option>)}</select></label>
           <label>Release version<input name="version" placeholder="3.11" maxLength={19} required/></label></>}
         {kind==="dependency"&&<><label>Ecosystem<select name="ecosystem"><option>npm</option><option value="Go">Go module</option></select></label>
-          <label>Package name<input name="package" maxLength={214} required/></label><label>Exact version<input name="version" placeholder="1.2.3" maxLength={96} required/></label></>}
+          <label>Package name<input name="package" maxLength={214} required/></label><label>Exact version<input name="version" placeholder="1.2.3" maxLength={96} required/></label>
+          <label>Dependency relationship<select name="relationship"><option value="">Unknown</option><option value="direct">Direct</option><option value="transitive">Transitive</option></select></label></>}
         {kind==="cron"&&<><label>Cron expression<input name="expression" placeholder="30 2 * * *" maxLength={120} required/></label>
           <label>IANA timezone<input name="timezone" defaultValue="UTC" maxLength={64} required/></label>
           <label>Expected duration (minutes)<input type="number" name="duration" min="0" max="1440" defaultValue="0" required/></label>
+          <label>Resource group<input name="resourceGroup" maxLength={80} placeholder="Optional, e.g. Shared database"/></label>
           <label>Maximum runtime (minutes)<input type="number" name="maxRuntimeMinutes" min="1" max="1440" placeholder="Optional"/></label>
           <label>Completion deadline after start (minutes)<input type="number" name="completionDeadlineMinutes" min="1" max="1440" placeholder="Optional"/></label>
           <label>Minimum time between starts (minutes)<input type="number" name="minIntervalMinutes" min="1" max="1440" placeholder="Optional"/></label>
@@ -338,12 +347,28 @@ export function Assets() {
           <label>Expected fields<input name="fields" placeholder="Optional, e.g. status:string" maxLength={900}/></label>
           <label>Manual sunset date<input type="date" name="sunsetDate"/></label>
           <label>Sunset documentation<input type="url" name="source" maxLength={240}/></label></>}
+        {kind==="api_lifecycle"&&<>
+          <label>Published lifecycle<select value={registryId} onChange={event=>setRegistryId(event.target.value)}>
+            <option value="">Enter a published date</option>{registry.data?.items.map(item=><option key={item.key} value={item.key}>{item.provider} {item.version}</option>)}
+          </select></label>
+          <ErrorNotice error={registry.error}/>
+          {registryId?registry.data?.items.filter(item=>item.key===registryId).map(item=><p key={item.key}>
+            <a className="text-link" href={item.source} target="_blank" rel="noreferrer">Sunset {item.sunsetDate} · verified {item.verifiedOn}</a>
+          </p>):<>
+            <label>Provider or API<input name="provider" maxLength={80} required/></label>
+            <label>API version<input name="version" maxLength={48} required/></label>
+            <label>Sunset date<input name="sunsetDate" type="date" required/></label>
+            <label>Last verified<input name="verifiedOn" type="date" required/></label>
+            <label>Official documentation<input name="source" type="url" maxLength={240} required/></label>
+          </>}
+        </>}
         {kind==="credential"&&<><label>Credential label<input name="label" maxLength={80} required/></label>
           <label>Rotation deadline<input type="date" name="expiresOn" required/></label><p>Use a label and date. Keep the credential in your secret manager.</p></>}
         <button className="button primary" disabled={submit.isPending}>Register asset</button>
       </form>
       <ErrorNotice error={submit.error}/>
     </section>}
+    {role==="owner"&&<CredentialImport key={id} workspace={workspace}/>}
     <ErrorNotice error={assets.error ?? scan.error ?? verify.error ?? changeAsset.error}/>
     {feedback && <div className="feedback" role="status">{feedback} {feedback.startsWith("Scan")&&<Link to="/app/scans">See scan history</Link>}</div>}
     {assets.isPending && <Loading/>}
@@ -354,7 +379,7 @@ export function Assets() {
         const proofExpired = (asset.proof_expires_at ?? 0)<=Date.now();
         return <article className="panel asset" key={asset.id}>
           <div className="asset-top"><span className="asset-icon">{asset.kind==="domain"?<Radio size={20}/>:<Layers3 size={20}/>}</span>
-            <span className="list-copy"><strong>{asset.name}</strong><small>{asset.kind==="software"&&asset.product+" "}{asset.target}{asset.expires_on&&" · "+asset.expires_on}</small></span>
+            <span className="list-copy"><strong>{asset.name}</strong><small>{asset.kind==="software"&&asset.product+" "}{asset.target}{asset.expires_on&&" · "+asset.expires_on}{asset.resource_group&&" · "+asset.resource_group}</small></span>
             <Status value={asset.kind!=="domain"?"registered":verified?"verified":"unverified"}/>
             <button disabled={!verified||scan.isPending} className="button secondary" onClick={()=>scan.mutate({assetId:asset.id},{onSuccess:()=>setFeedback("Scan queued. A workspace runner can claim it.")})}><ScanLine size={16}/> Queue scan</button>
             {asset.kind==="domain"&&<button disabled={!verified||scan.isPending} className="button secondary" onClick={()=>scan.mutate({assetId:asset.id,detector:"dns"},{onSuccess:()=>setFeedback("Scan queued. A workspace runner can claim it.")})}>Queue DNS scan</button>}
@@ -370,6 +395,12 @@ export function Assets() {
             });}}>
               <label>Updated rotation deadline<input type="date" name="rotation" defaultValue={asset.expires_on??""} required/></label>
               <button className="button secondary" disabled={changeAsset.isPending}>Update deadline</button>
+            </form>}
+            {asset.kind==="cron"&&<form className="asset-form" key={asset.resource_group??""} onSubmit={event=>{
+              event.preventDefault();changeAsset.mutate({assetId:asset.id,resourceGroup:String(new FormData(event.currentTarget).get("resourceGroup")??"").trim()||null});
+            }}>
+              <label>Update resource group<input name="resourceGroup" maxLength={80} defaultValue={asset.resource_group??""}/></label>
+              <button className="button secondary" disabled={changeAsset.isPending}>Save resource group</button>
             </form>}
           </details>
           {asset.kind==="domain" && <details className="asset-proof" open={!verified?true:undefined}>
@@ -501,9 +532,10 @@ export function Settings() {
       <section className="panel form-panel"><h2>Scan budgets</h2><p>Daily scan counts reset at 00:00 UTC.</p>
         <ErrorNotice error={summary.error}/>{summary.isPending&&<Loading/>}
         {summary.data&&<dl className="detail-grid"><dt>Scans today</dt><dd>{summary.data.scans_today} / {summary.data.daily_limit}</dd>
-          <dt>Pending jobs</dt><dd>{summary.data.pending} / {summary.data.pending_limit}</dd><dt>Terminal job retention</dt><dd>30 days</dd></dl>}
+          <dt>Pending jobs</dt><dd>{summary.data.pending} / {summary.data.pending_limit}</dd></dl>}
       </section>
     </div>
+    <div className="overview-grid"><Retention key={id+"-retention"} workspace={workspace}/><ScheduleGroups key={id+"-groups"} workspace={workspace}/></div>
     <WorkspaceIntegrations workspace={workspace}/>
   </>;
 }

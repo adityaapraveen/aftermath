@@ -171,3 +171,47 @@ test("live lifecycle provider → native Go runner → Worker → D1 → timelin
   await page.getByRole("link",{name:/support ends soon/i}).first().click();
   await expect(page.getByRole("link",{name:"Open evidence source"})).toHaveAttribute("href","https://endoflife.date/"+product);
 });
+
+test("owners can import metadata, compare resource groups and change retention",async({page,baseURL})=>{
+  await authenticate(page,baseURL ?? "");
+  await workspace(page,"Policy workspace");
+  await page.getByRole("link",{name:"Assets",exact:true}).click();
+  await page.getByRole("button",{name:"Import metadata",exact:true}).click();
+  await page.getByLabel("Credential metadata file").setInputFiles({name:"metadata.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify([
+    {name:"Signing credential",label:"Signing certificate metadata",expiresOn:"2030-01-01"},
+  ]))});
+  await page.getByRole("button",{name:"Import deadlines",exact:true}).click();
+  await expect(page.getByText("Saved 1 credential metadata records.")).toBeVisible();
+  await expect(page.getByText("Signing credential",{exact:true})).toBeVisible();
+  for(const label of ["Report export","Index refresh"]){
+    await page.getByRole("button",{name:"Add asset",exact:true}).click();
+    await page.getByLabel("Asset type").selectOption("cron");
+    await page.getByLabel("Asset name").fill(label);
+    await page.getByLabel("Cron expression").fill("0 * * * *");
+    await page.getByLabel("Expected duration (minutes)").fill("15");
+    await page.getByLabel("Resource group",{exact:true}).fill("Reporting store");
+    await page.getByRole("button",{name:"Register asset",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Register an asset"})).toBeHidden();
+  }
+  await page.getByRole("button",{name:"Add asset",exact:true}).click();
+  await page.getByLabel("Asset type").selectOption("api_lifecycle");
+  await page.getByLabel("Asset name").fill("External REST version");
+  await page.getByLabel("Published lifecycle").selectOption("github-rest-2022-11-28");
+  await expect(page.getByRole("link",{name:/Sunset 2028-03-10/})).toBeVisible();
+  await page.getByRole("button",{name:"Register asset",exact:true}).click();
+  await expect(page.getByText("External REST version",{exact:true})).toBeVisible();
+
+  await page.getByRole("link",{name:"Settings",exact:true}).click();
+  await page.getByRole("combobox",{name:"Resource group",exact:true}).selectOption("Reporting store");
+  await page.getByRole("spinbutton",{name:"Simulation window (days)",exact:true}).fill("2");
+  await page.getByRole("button",{name:"Compare schedules",exact:true}).click();
+  await expect(page.getByText("Index refresh and Report export",{exact:true})).toBeVisible();
+  await page.getByRole("combobox",{name:"Keep completed history"}).selectOption("14");
+  page.once("dialog",dialog=>dialog.accept());
+  await page.getByRole("button",{name:"Save retention",exact:true}).click();
+  await expect(page.getByText("Retention saved.",{exact:true})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("combobox",{name:"Keep completed history"})).toHaveValue("14");
+  await page.setViewportSize({width:320,height:850});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});

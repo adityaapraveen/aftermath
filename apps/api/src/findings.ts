@@ -107,6 +107,8 @@ export function validateReport(value: Report, now: number) {
     fail(400,"observations","The evidence format does not match the scanned asset.");
   } else if (value.target.kind==="credential"&&evidence.kind==="credential"&&Date.parse(evidence.expiresAt)!==Date.parse(value.target.expiresOn)) {
     fail(400,"expiry_evidence","Credential deadline differs from the registered metadata.");
+  } else if (value.target.kind==="api_lifecycle"&&evidence.kind==="api_lifecycle"&&Date.parse(evidence.sunsetAt)!==Date.parse(value.target.sunsetDate)) {
+    fail(400,"sunset_evidence","The observed date differs from the registered lifecycle entry.");
   } else if (value.target.kind==="cron"&&evidence.kind==="cron"&&
     (evidence.horizonDays!==(value.target.windowDays??90)||evidence.runtimeLimitAt&&!value.target.maxRuntimeMinutes||
       evidence.completionDeadlineAt&&!value.target.completionDeadlineMinutes||evidence.frequencyLimitAt&&!value.target.minIntervalMinutes)) {

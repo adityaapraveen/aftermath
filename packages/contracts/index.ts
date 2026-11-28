@@ -10,6 +10,7 @@ export const dependency = z.strictObject({
   kind:z.literal("dependency"), ecosystem:z.enum(["npm","Go"]),
   package:z.string().min(1).max(214).regex(/^[A-Za-z0-9@._~+/-]+$/).refine(value=>!value.includes("..")&&!value.startsWith("/")&&!value.endsWith("/")),
   version:z.string().max(96).regex(/^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9+.-]+)?$/),
+  relationship:z.enum(["direct","transitive"]).optional(),
 });
 export const schedule = z.strictObject({
   kind:z.literal("cron"), expression:z.string().trim().min(9).max(120).regex(/^[0-9a-zA-Z *?,/-]+$/),
@@ -31,6 +32,8 @@ export const apiContract = z.strictObject({
   source:z.url({protocol:/^https$/}).max(240).optional(),
 });
 export const credential = z.strictObject({kind:z.literal("credential"),label:z.string().min(1).max(80),expiresOn:z.iso.date()});
+export const apiLifecycle = z.strictObject({kind:z.literal("api_lifecycle"),provider:z.string().trim().min(1).max(80),
+  version:z.string().trim().min(1).max(48),sunsetDate:z.iso.date(),verifiedOn:z.iso.date(),source:z.url({protocol:/^https$/}).max(240)});
 export const target = z.discriminatedUnion("kind", [
   z.strictObject({kind: z.literal("domain"), host: hostname}),
   z.strictObject({kind: z.literal("software"), product: z.enum(products), version: release}),
@@ -38,6 +41,7 @@ export const target = z.discriminatedUnion("kind", [
   dependency,
   schedule,
   apiContract,
+  apiLifecycle,
   credential,
 ]);
 
@@ -81,6 +85,7 @@ export const observation = z.discriminatedUnion("kind", [
     sunsetAt:stamp.optional(),deprecatedAt:stamp.optional(),
   }),
   z.strictObject({kind:z.literal("credential"),expiresAt:stamp}),
+  z.strictObject({kind:z.literal("api_lifecycle"),sunsetAt:stamp}),
   z.strictObject({
     kind: z.literal("release"), cycle: release,
     supportKnown: z.boolean(), supportEnded: z.boolean(), supportEndsAt: stamp.nullable(),

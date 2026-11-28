@@ -51,3 +51,17 @@ sha256sum --check --ignore-missing checksums.txt
 ```
 
 [Architecture](ARCHITECTURE.md) · [API](API.md) · [Risk scoring](RISK_ENGINE.md) · [Threat model](THREAT_MODEL.md) · [Free-tier limits](FREE_TIER_BUDGET.md) · [Contributing](CONTRIBUTING.md)
+
+## Repository and schedule reviews
+
+Dependency discovery resolves npm package-lock and shrinkwrap v1–v3, pnpm v9, and Go module requirements. Where available, root and workspace declarations or Go's indirect marker identify direct and transitive dependencies. Hosted GitHub reviews compare PR head and base, use GitHub's advisory database for matched versions, and flag newly introduced GitHub Actions schedules that are invalid or run more frequently than GitHub supports. Review caps keep the Worker within its subrequest budget. The check identifies limited coverage and gives authorization-scoped access to details.
+
+Set a resource group and expected duration on cron assets. In **Settings → Resource groups**, compare up to 90 days of future starts and see the first modeled overlap per pair. The preview limits each job to 512 starts and shows the analyzed interval. The native cron scanner provides its own timezone-transition evidence when scheduler behavior at DST boundaries matters.
+
+In **Assets**, register published API sunset dates and import credential rotation metadata. Supported credential files are JSON arrays with `name`, `label` and ISO `expiresOn` fields. Workspace owners can set completed-history retention in **Settings → History retention**.
+
+## SARIF and telemetry
+
+Run `aftermath scan --path . --format sarif > findings.sarif` for SARIF 2.1.0. It includes findings tied to a repository file, with a line when the source parser can identify it. Standard JSON remains available for observations such as network scan evidence.
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to an operator-controlled OTLP/HTTP collector such as `https://collector.example.com:4318`, or set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to a full `/v1/traces` URL. The CLI and runner export bounded batches of scan spans with detector, outcome and timing. They keep target identifiers, source files, secrets and provider errors out of spans. [OTLP exporter configuration](https://opentelemetry.io/docs/specs/otel/protocol/exporter/)

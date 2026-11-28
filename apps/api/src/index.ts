@@ -33,6 +33,7 @@ export function createApp(fetcher: Fetcher = (url,init) => fetch(url,init)) {
     try {
       await c.env.DB.prepare(`SELECT (SELECT detector FROM scan_jobs LIMIT 1),
         (SELECT disposition FROM findings LIMIT 1),(SELECT status FROM notification_outbox LIMIT 1),
+        (SELECT retention_days FROM workspaces LIMIT 1),(SELECT installation_id FROM github_org_oauth LIMIT 1),
         (SELECT state FROM github_activity LIMIT 1),(SELECT asset_id FROM asset_dependencies LIMIT 1)`).first();
       return c.json({status:"ready"});
     } catch {
@@ -65,9 +66,12 @@ export async function cleanup(DB:D1Database) {
     DB.prepare("DELETE FROM oauth_flows WHERE state_hash IN (SELECT state_hash FROM oauth_flows WHERE expires_at<=? ORDER BY expires_at LIMIT 200)").bind(now),
     DB.prepare(`UPDATE scan_jobs SET status='FAILED',finished_at=?,lease_until=NULL,error='Runner lease expired after final attempt.'
       WHERE id IN (SELECT id FROM scan_jobs WHERE status='RUNNING' AND attempts>=3 AND lease_until<=? ORDER BY lease_until LIMIT 200)`).bind(now,now),
-    DB.prepare("DELETE FROM github_activity WHERE id IN (SELECT id FROM github_activity WHERE state IN ('completed','failed') AND created_at<? LIMIT 200)").bind(now-30*day),
-    DB.prepare("DELETE FROM notification_outbox WHERE id IN (SELECT id FROM notification_outbox WHERE status IN ('sent','failed') AND available_at<? LIMIT 200)").bind(now-30*day),
-    DB.prepare("DELETE FROM scan_jobs WHERE id IN (SELECT id FROM scan_jobs WHERE finished_at<? ORDER BY finished_at LIMIT 200)").bind(now-30*day),
+    DB.prepare(`DELETE FROM github_activity WHERE id IN (SELECT g.id FROM github_activity g JOIN workspaces w ON w.id=g.workspace_id
+      WHERE g.state IN ('completed','failed') AND g.created_at<?1 AND g.created_at<?2-w.retention_days*86400000 ORDER BY g.created_at LIMIT 200)`).bind(now-7*day,now),
+    DB.prepare(`DELETE FROM notification_outbox WHERE id IN (SELECT n.id FROM notification_outbox n JOIN workspaces w ON w.id=n.workspace_id
+      WHERE n.status IN ('sent','failed') AND n.available_at<?1 AND n.available_at<?2-w.retention_days*86400000 ORDER BY n.available_at LIMIT 200)`).bind(now-7*day,now),
+    DB.prepare(`DELETE FROM scan_jobs WHERE id IN (SELECT j.id FROM scan_jobs j JOIN workspaces w ON w.id=j.workspace_id
+      WHERE j.finished_at<?1 AND j.finished_at<?2-w.retention_days*86400000 ORDER BY j.finished_at LIMIT 200)`).bind(now-7*day,now),
   ]);
   console.info(JSON.stringify({event:"retention_cleanup",changes:result.map(item => item.meta.changes)}));
 }

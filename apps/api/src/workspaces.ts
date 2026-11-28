@@ -7,7 +7,9 @@ import {drizzle} from "drizzle-orm/d1";
 import {integer, sqliteTable, text} from "drizzle-orm/sqlite-core";
 import {Hono} from "hono";
 import {z} from "zod";
-import {name, proofAge, registerAsset, rotateProof, verifyDomain} from "./assets.ts";
+import {name, proofAge, registerAsset, resourceGroup, rotateProof, verifyDomain} from "./assets.ts";
+import {importCredentialMetadata} from "./credential-import.ts";
+import {apiLifecycleRegistry} from "./api-lifecycle.ts";
 import {readSession} from "./auth.ts";
 import {type AppContext, type AppEnv, type Fetcher, body, changed, day, fail, parse, randomToken, rate, rejectCrossOrigin, sha256} from "./http.ts";
 import {addSchedule, listSchedules, removeSchedule} from "./schedules.ts";
@@ -70,24 +72,49 @@ export function workspaceRoutes(fetcher: Fetcher) {
   api.get("/:workspaceId/assets", async c => {
     const {results} = await c.env.DB.prepare(`
       SELECT id,name,CASE WHEN kind='domain' THEN 'domain' ELSE coalesce(json_extract(scanner_config,'$.kind'),kind) END AS kind,
-        target,product,proof,proof_expires_at,verified_at,created_at,criticality,mitigated,json_extract(scanner_config,'$.expiresOn') AS expires_on
+        CASE WHEN product='@cron' THEN json_extract(scanner_config,'$.timezone')||' '||json_extract(scanner_config,'$.expression') ELSE target END AS target,
+        product,proof,proof_expires_at,verified_at,created_at,criticality,mitigated,json_extract(scanner_config,'$.expiresOn') AS expires_on,
+        resource_group
       FROM assets WHERE workspace_id=? ORDER BY created_at DESC,id LIMIT 50
     `).bind(c.get("workspaceId")).all();
     return c.json({items:results, proofAge});
   });
   api.post("/:workspaceId/assets", registerAsset);
+  api.post("/:workspaceId/assets/credential-import",c=>{owner(c);return importCredentialMetadata(c);});
+  api.get("/:workspaceId/api-lifecycle-registry",c=>c.json({items:apiLifecycleRegistry}));
+  api.get("/:workspaceId/schedule-groups", async c=>{
+    const {results}=await c.env.DB.prepare(`SELECT id,name,resource_group AS resourceGroup,
+      json_extract(scanner_config,'$.expression') AS expression, json_extract(scanner_config,'$.timezone') AS timezone,
+      json_extract(scanner_config,'$.durationMinutes') AS durationMinutes
+      FROM assets WHERE workspace_id=? AND product='@cron' AND resource_group IS NOT NULL ORDER BY resource_group,name,id LIMIT 50`)
+      .bind(c.get("workspaceId")).all();
+    return c.json({items:results});
+  });
+  api.get("/:workspaceId/retention",async c=>{
+    const settings=await c.env.DB.prepare("SELECT retention_days AS days FROM workspaces WHERE id=?").bind(c.get("workspaceId")).first();
+    return c.json(settings);
+  });
+  api.patch("/:workspaceId/retention", async c=>{
+    owner(c);
+    const {days}=await body(c,z.strictObject({days:z.union([z.literal(7),z.literal(14),z.literal(30)])}));
+    await c.env.DB.prepare("UPDATE workspaces SET retention_days=? WHERE id=?").bind(days,c.get("workspaceId")).run();
+    return c.json({days});
+  });
   api.get("/:workspaceId/dependency-graph",graphView);
   api.post("/:workspaceId/dependency-graph/edges",c=>{owner(c);return addEdge(c);});
   api.delete("/:workspaceId/dependency-graph/edges/:assetId/:dependsOnId",c=>{owner(c);return removeEdge(c);});
   api.patch("/:workspaceId/assets/:assetId", async c=>{
-    const input=await body(c,z.strictObject({criticality:z.enum(["low","standard","critical"]).optional(),mitigated:z.boolean().optional(),expiresOn:z.iso.date().optional()}));
-    if (input.criticality===undefined&&input.mitigated===undefined&&input.expiresOn===undefined)fail(400,"asset_update","Provide an asset update.");
+    const input=await body(c,z.strictObject({criticality:z.enum(["low","standard","critical"]).optional(),mitigated:z.boolean().optional(),
+      expiresOn:z.iso.date().optional(),resourceGroup:resourceGroup.nullable().optional()}));
+    if (Object.keys(input).length===0) fail(400,"asset_update","Provide an asset update.");
     const row=await c.env.DB.prepare(`UPDATE assets SET criticality=coalesce(?1,criticality),mitigated=coalesce(?2,mitigated),
-        scanner_config=CASE WHEN ?3 IS NULL THEN scanner_config ELSE json_set(scanner_config,'$.expiresOn',?3) END
+        scanner_config=CASE WHEN ?3 IS NULL THEN scanner_config ELSE json_set(scanner_config,'$.expiresOn',?3) END,
+        resource_group=CASE WHEN ?6 THEN ?7 ELSE resource_group END
       WHERE workspace_id=?4 AND id=?5 AND (?3 IS NULL OR product='@credential' AND NOT EXISTS
         (SELECT 1 FROM scan_jobs j WHERE j.workspace_id=?4 AND j.asset_id=?5 AND j.status IN ('QUEUED','RUNNING')))
-      RETURNING id,criticality,mitigated`)
-      .bind(input.criticality??null,input.mitigated===undefined?null:Number(input.mitigated),input.expiresOn??null,c.get("workspaceId"),c.req.param("assetId")).first();
+      AND (?6=0 OR product='@cron') RETURNING id,criticality,mitigated,resource_group`)
+      .bind(input.criticality??null,input.mitigated===undefined?null:Number(input.mitigated),input.expiresOn??null,c.get("workspaceId"),c.req.param("assetId"),
+        Number(input.resourceGroup!==undefined),input.resourceGroup??null).first();
     if (!row) fail(409,"asset_update","Verify the asset and finish or cancel active scans before changing its expiry.");
     return c.json(row);
   });
