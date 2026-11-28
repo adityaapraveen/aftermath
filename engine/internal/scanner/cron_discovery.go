@@ -50,7 +50,7 @@ func DiscoverCron(path string) (_ []contract.Target, err error) {
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 	results := []contract.Target{}
-	add := func(item scheduledExpression, allow bool) {
+	add := func(item scheduledExpression, allow bool, file string, line int) {
 		if len(strings.Fields(item.Cron)) != 5 {
 			return
 		}
@@ -58,7 +58,8 @@ func DiscoverCron(path string) (_ []contract.Target, err error) {
 			item.Timezone = "UTC"
 		}
 		zero := 0
-		results = append(results, contract.Target{Kind: "cron", Expression: item.Cron, Timezone: item.Timezone, AllowOverlap: &allow, DurationMinutes: &zero})
+		results = append(results, contract.Target{Kind: "cron", Expression: item.Cron, Timezone: item.Timezone, AllowOverlap: &allow,
+			DurationMinutes: &zero, Location: contract.Location{Path: filepath.ToSlash(file), Line: line}})
 	}
 	for _, file := range files {
 		raw, err := readManifest(root, file)
@@ -67,7 +68,7 @@ func DiscoverCron(path string) (_ []contract.Target, err error) {
 		}
 		if file == "crontab" || filepath.Ext(file) == "." || filepath.Ext(file) == "" {
 			zone := "UTC"
-			for line := range strings.Lines(string(raw)) {
+			for i, line := range strings.Split(string(raw), "\n") {
 				line = strings.TrimSpace(line)
 				if value, yes := strings.CutPrefix(line, "CRON_TZ="); yes {
 					zone = strings.Trim(strings.TrimSpace(value), "\"'")
@@ -75,7 +76,7 @@ func DiscoverCron(path string) (_ []contract.Target, err error) {
 				}
 				fields := strings.Fields(line)
 				if len(fields) >= 6 && !strings.HasPrefix(line, "#") && !strings.Contains(fields[0], "=") {
-					add(scheduledExpression{Cron: strings.Join(fields[:5], " "), Timezone: zone}, true)
+					add(scheduledExpression{Cron: strings.Join(fields[:5], " "), Timezone: zone}, true, file, i+1)
 				}
 			}
 			continue
@@ -88,7 +89,7 @@ func DiscoverCron(path string) (_ []contract.Target, err error) {
 				return nil, fmt.Errorf("%s: %w", file, err)
 			}
 			for _, item := range config.Crons {
-				add(item, true)
+				add(item, true, file, 0)
 			}
 			continue
 		}
@@ -118,7 +119,7 @@ func DiscoverCron(path string) (_ []contract.Target, err error) {
 					if err := spec.Decode(&config); err != nil {
 						return nil, fmt.Errorf("%s: %w", file, err)
 					}
-					add(scheduledExpression{Cron: config.Schedule, Timezone: config.Timezone}, config.Concurrency == "" || config.Concurrency == "Allow")
+					add(scheduledExpression{Cron: config.Schedule, Timezone: config.Timezone}, config.Concurrency == "" || config.Concurrency == "Allow", file, spec.Line)
 				}
 				continue
 			}
@@ -128,8 +129,12 @@ func DiscoverCron(path string) (_ []contract.Target, err error) {
 					if err := schedule.Decode(&values); err != nil {
 						return nil, fmt.Errorf("%s: %w", file, err)
 					}
-					for _, value := range values {
-						add(value, true)
+					for i, value := range values {
+						line := schedule.Line
+						if i < len(schedule.Content) && schedule.Kind == yaml.SequenceNode {
+							line = schedule.Content[i].Line
+						}
+						add(value, true, file, line)
 					}
 				}
 			}

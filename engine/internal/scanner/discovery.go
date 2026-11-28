@@ -24,9 +24,9 @@ func Discover(path string) (_ []contract.Target, err error) {
 	defer func() { err = errors.Join(err, root.Close()) }()
 	var output []contract.Target
 	seen := map[[2]string]bool{}
-	add := func(product, version string) {
+	add := func(product, version, file string, line int) {
 		version = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(version), "="), "v")
-		target := contract.Target{Kind: "software", Product: product, Version: version}
+		target := contract.Target{Kind: "software", Product: product, Version: version, Location: contract.Location{Path: file, Line: line}}
 		if numericVersion.MatchString(version) && !seen[[2]string{product, version}] {
 			output = append(output, target)
 			seen[[2]string{product, version}] = true
@@ -42,7 +42,7 @@ func Discover(path string) (_ []contract.Target, err error) {
 		}
 		switch file {
 		case ".nvmrc":
-			add("nodejs", string(raw))
+			add("nodejs", string(raw), file, 0)
 		case "package.json":
 			var pkg struct {
 				Engines struct {
@@ -52,7 +52,7 @@ func Discover(path string) (_ []contract.Target, err error) {
 			if err := json.Unmarshal(raw, &pkg); err != nil {
 				return nil, err
 			}
-			add("nodejs", pkg.Engines.Node)
+			add("nodejs", pkg.Engines.Node, file, 0)
 		case "go.mod":
 			var version, toolchain string
 			for line := range strings.Lines(string(raw)) {
@@ -70,19 +70,19 @@ func Discover(path string) (_ []contract.Target, err error) {
 			if numericVersion.MatchString(toolchain) {
 				version = toolchain
 			}
-			add("go", version)
+			add("go", version, file, 0)
 		case "pyproject.toml":
-			for line := range strings.Lines(string(raw)) {
+			for i, line := range strings.Split(string(raw), "\n") {
 				match := pythonVersion.FindStringSubmatch(strings.TrimSpace(line))
 				if len(match) > 0 {
-					add("python", match[1])
+					add("python", match[1], file, i+1)
 				}
 			}
 		case "Dockerfile":
 			products := map[string]string{"node": "nodejs", "python": "python", "golang": "go", "eclipse-temurin": "java", "postgres": "postgresql",
 				"mysql": "mysql", "redis": "redis", "ubuntu": "ubuntu", "debian": "debian"}
 			s := bufio.NewScanner(strings.NewReader(string(raw)))
-			for s.Scan() {
+			for i := 1; s.Scan(); i++ {
 				fields := strings.Fields(s.Text())
 				if len(fields) < 2 || !strings.EqualFold(fields[0], "FROM") {
 					continue
@@ -96,7 +96,7 @@ func Discover(path string) (_ []contract.Target, err error) {
 				}
 				match := dockerImage.FindStringSubmatch(fields[0])
 				if len(match) > 0 {
-					add(products[match[1]], match[2])
+					add(products[match[1]], match[2], file, i)
 				}
 			}
 			if err := s.Err(); err != nil {

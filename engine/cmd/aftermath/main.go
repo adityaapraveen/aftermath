@@ -29,16 +29,31 @@ type violations struct{}
 func (violations) Error() string { return "findings met the configured failure threshold" }
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	stopTelemetry, err := startTelemetry(ctx)
+	if err != nil {
+		slog.Warn("OpenTelemetry exporter setup failed")
+	} else {
+		defer func() {
+			if err := stopTelemetry(); err != nil {
+				slog.Warn("OpenTelemetry exporter could not flush before shutdown")
+			}
+		}()
+	}
 	if err := command().ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "aftermath:", err)
 		var threshold violations
 		if errors.As(err, &threshold) {
-			os.Exit(1)
+			return 1
 		}
-		os.Exit(2)
+		return 2
 	}
+	return 0
 }
 
 func command() *cobra.Command {
@@ -77,7 +92,7 @@ func scanCommand() *cobra.Command {
 	var concurrency int
 	var offline bool
 	scan := &cobra.Command{Use: "scan", Short: "Inspect registered infrastructure and maintenance policies", Args: cobra.NoArgs}
-	scan.PersistentFlags().StringVar(&format, "format", "text", "text or json")
+	scan.PersistentFlags().StringVar(&format, "format", "text", "text, json or sarif")
 	scan.PersistentFlags().StringVar(&failOn, "fail-on", "", "low, medium, high or critical")
 	scan.PersistentFlags().DurationVar(&timeout, "timeout", 20*time.Second, "timeout per scan")
 	scan.PersistentFlags().IntVar(&concurrency, "concurrency", 4, "number of concurrent scan operations")
@@ -115,14 +130,14 @@ func scanCommand() *cobra.Command {
 	apiCmd.Flags().IntVar(&status, "status", 200, "expected HTTP status")
 	apiCmd.Flags().StringSliceVar(&fields, "field", nil, "expected JSON fields as name:type")
 	run := func(cmd *cobra.Command, _ []string) error {
-		if (format != "text" && format != "json") || concurrency < 1 || concurrency > 16 || timeout <= 0 || timeout > time.Minute {
+		if (format != "text" && format != "json" && format != "sarif") || concurrency < 1 || concurrency > 16 || timeout <= 0 || timeout > time.Minute {
 			return errors.New("invalid format, timeout, or concurrency")
 		}
 		if failOn != "" && severityOrdinal(failOn) == 0 {
 			return errors.New("invalid failure threshold")
 		}
-		if offline && failOn != "" {
-			return errors.New("offline discovery cannot evaluate a failure threshold")
+		if offline && (failOn != "" || format == "sarif") {
+			return errors.New("offline discovery cannot evaluate findings or produce SARIF")
 		}
 		var targets []contract.Target
 		switch cmd.Name() {
@@ -233,7 +248,7 @@ func scanCommand() *cobra.Command {
 				if targets[i].Host != "" || targets[i].Product == "" || targets[i].Version == "" {
 					return errors.New("invalid software target")
 				}
-			case "cron", "dependency", "credential", "api":
+			case "cron", "dependency", "credential", "api", "api_lifecycle":
 			default:
 				return errors.New("unknown scan target kind")
 			}
@@ -261,6 +276,10 @@ func scanCommand() *cobra.Command {
 			encoder := json.NewEncoder(cmd.OutOrStdout())
 			encoder.SetIndent("", "  ")
 			if err := encoder.Encode(reports); err != nil {
+				return err
+			}
+		} else if format == "sarif" {
+			if err := writeSARIF(cmd.OutOrStdout(), path, reports); err != nil {
 				return err
 			}
 		} else {
@@ -377,9 +396,14 @@ func targetLabel(target contract.Target) string {
 	case "domain", "dns":
 		return target.Host
 	case "dependency":
+		if target.Relationship != "" {
+			return target.Package + " " + target.Version + " (" + target.Relationship + ")"
+		}
 		return target.Package + " " + target.Version
 	case "api":
 		return target.Host + target.Path
+	case "api_lifecycle":
+		return target.Provider + " " + target.Version
 	case "credential":
 		return target.Label
 	case "cron":
@@ -463,6 +487,8 @@ func printReport(cmd *cobra.Command, report contract.Report) {
 		}
 	case contract.Credential:
 		cmd.Printf("  Rotation deadline: %s\n", value.ExpiresAt.Format(time.DateOnly))
+	case contract.APILifecycle:
+		cmd.Printf("  Published sunset: %s | verified: %s | source: %s\n", value.SunsetAt.Format(time.DateOnly), report.Target.VerifiedOn, report.Target.Source)
 	case contract.Release:
 		cmd.Printf("  Release cycle: %s | source: %s\n", value.Cycle, value.Source)
 		if value.SupportEndsAt != nil {
@@ -495,6 +521,13 @@ func severityOrdinal(value string) int {
 func reportSeverity(report contract.Report) int {
 	const day = 24 * time.Hour
 	switch value := report.Observation.(type) {
+	case contract.APILifecycle:
+		if !value.SunsetAt.After(report.ObservedAt) {
+			return 3
+		}
+		if value.SunsetAt.Sub(report.ObservedAt) <= 90*day {
+			return 2
+		}
 	case contract.Certificate:
 		remaining := value.ExpiresAt.Sub(report.ObservedAt)
 		switch {

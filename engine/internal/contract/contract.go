@@ -4,6 +4,12 @@ import "time"
 
 const Version = 1
 
+// Location is local discovery provenance. Runner reports use the claim's wire target.
+type Location struct {
+	Path string
+	Line int
+}
+
 type Target struct {
 	Kind                      string   `json:"kind"`
 	Host                      string   `json:"host,omitempty"`
@@ -12,6 +18,7 @@ type Target struct {
 	Expected                  []string `json:"expected,omitempty"`
 	Ecosystem                 string   `json:"ecosystem,omitempty"`
 	Package                   string   `json:"package,omitempty"`
+	Relationship              string   `json:"relationship,omitempty"`
 	Expression                string   `json:"expression,omitempty"`
 	Timezone                  string   `json:"timezone,omitempty"`
 	DurationMinutes           *int     `json:"durationMinutes,omitempty"`
@@ -21,12 +28,15 @@ type Target struct {
 	MinIntervalMinutes        int      `json:"minIntervalMinutes,omitempty"`
 	WindowDays                int      `json:"windowDays,omitempty"`
 	Path                      string   `json:"path,omitempty"`
+	Provider                  string   `json:"provider,omitempty"`
 	ExpectedStatus            int      `json:"expectedStatus,omitempty"`
 	Fields                    *[]Field `json:"fields,omitempty"`
 	SunsetDate                string   `json:"sunsetDate,omitempty"`
+	VerifiedOn                string   `json:"verifiedOn,omitempty"`
 	Source                    string   `json:"source,omitempty"`
 	Label                     string   `json:"label,omitempty"`
 	ExpiresOn                 string   `json:"expiresOn,omitempty"`
+	Location                  Location `json:"-"`
 }
 
 type Claim struct {
@@ -136,4 +146,8 @@ type API struct {
 type Credential struct {
 	Kind      string    `json:"kind"`
 	ExpiresAt time.Time `json:"expiresAt"`
+}
+type APILifecycle struct {
+	Kind     string    `json:"kind"`
+	SunsetAt time.Time `json:"sunsetAt"`
 }

@@ -6,6 +6,10 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+
 	"github.com/adityaapraveen/aftermath/engine/internal/contract"
 )
 
@@ -19,6 +23,8 @@ func New() Engine {
 }
 
 func (e Engine) Scan(ctx context.Context, target contract.Target) contract.Report {
+	ctx, span := otel.Tracer("aftermath/scanner").Start(ctx, "aftermath.scan")
+	defer span.End()
 	started := time.Now()
 	report := contract.Report{Version: contract.Version, Target: target, Outcome: "ok"}
 	var err error
@@ -41,6 +47,11 @@ func (e Engine) Scan(ctx context.Context, target contract.Target) contract.Repor
 	case "api":
 		report.Detector = "api"
 		report.Observation, err = scanAPI(ctx, target)
+	case "api_lifecycle":
+		report.Detector = "api"
+		var sunset time.Time
+		sunset, err = time.Parse(time.DateOnly, target.SunsetDate)
+		report.Observation = contract.APILifecycle{Kind: "api_lifecycle", SunsetAt: sunset}
 	case "credential":
 		report.Detector = "credential"
 		var expiry time.Time
@@ -54,6 +65,10 @@ func (e Engine) Scan(ctx context.Context, target contract.Target) contract.Repor
 	}
 	report.ObservedAt = time.Now().UTC()
 	report.DurationMS = time.Since(started).Milliseconds()
+	span.SetAttributes(attribute.String("aftermath.detector", report.Detector), attribute.String("aftermath.outcome", report.Outcome))
+	if report.Outcome == "failed" {
+		span.SetStatus(codes.Error, "scan failed")
+	}
 	return report
 }
 
