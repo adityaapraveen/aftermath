@@ -272,17 +272,18 @@ func scanCommand() *cobra.Command {
 			return errors.New("no scan targets found")
 		}
 		reports := scanTargets(cmd.Context(), targets, concurrency, timeout)
-		if format == "json" {
+		switch format {
+		case "json":
 			encoder := json.NewEncoder(cmd.OutOrStdout())
 			encoder.SetIndent("", "  ")
 			if err := encoder.Encode(reports); err != nil {
 				return err
 			}
-		} else if format == "sarif" {
+		case "sarif":
 			if err := writeSARIF(cmd.OutOrStdout(), path, reports); err != nil {
 				return err
 			}
-		} else {
+		default:
 			for _, report := range reports {
 				printReport(cmd, report)
 			}
